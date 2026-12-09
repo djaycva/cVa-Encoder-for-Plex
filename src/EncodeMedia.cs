@@ -3112,6 +3112,18 @@ namespace EncodeMediaGui
         private string defOutput = "";
         private bool haveDefaults;
 
+        private const int SettingsColW = 300;   // width of each Settings column (before DPI scaling), gap included
+
+        private TableLayoutPanel SettingsColumn()
+        {
+            TableLayoutPanel c = Grid(1, 0);
+            c.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;   // not Fill: a filled column would stretch its last control
+            c.AutoSize = true;
+            c.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            c.Margin = new Padding(0, 0, S(24), 0);
+            return c;
+        }
+
         private void ShowSettings()
         {
             Form dlg = new Form();
@@ -3151,26 +3163,39 @@ namespace EncodeMediaGui
             intro.Text = "Used when the app starts and when you add movies. Changes made in the main window apply until you close it.";
             intro.Tag = "muted";
             intro.AutoSize = true;
-            intro.MaximumSize = new Size(S(400), 0);
+            intro.MaximumSize = new Size(S(SettingsColW * 3 - 20), 0);
             intro.Margin = new Padding(0, S(4), 0, 0);
             g.Controls.Add(intro);
 
-            g.Controls.Add(SectionLabel("Tracks of new movies"));
+            // three columns side by side, so the window is wide and short
+            TableLayoutPanel cols = Grid(3, 1);
+            cols.AutoSize = true;
+            cols.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            cols.Margin = new Padding(0, S(14), 0, 0);
+            for (int ci = 0; ci < 3; ci++) cols.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(SettingsColW)));
+            TableLayoutPanel c1 = SettingsColumn(), c2 = SettingsColumn(), c3 = SettingsColumn();
+            c3.Margin = new Padding(0);
+            cols.Controls.Add(c1, 0, 0);
+            cols.Controls.Add(c2, 1, 0);
+            cols.Controls.Add(c3, 2, 0);
+            g.Controls.Add(cols);
+
+            c1.Controls.Add(SectionLabel("Tracks of new movies", true));
             ToggleSwitch tAudio = Toggle("Tick all audio tracks");
             ToggleSwitch tSubs = Toggle("Tick all subtitle tracks");
             tAudio.Checked = defTickAudio;
             tSubs.Checked = defTickSubs;
-            g.Controls.Add(tAudio);
-            g.Controls.Add(tSubs);
+            c1.Controls.Add(tAudio);
+            c1.Controls.Add(tSubs);
 
-            g.Controls.Add(SectionLabel("Quality"));
+            c1.Controls.Add(SectionLabel("Quality"));
             ChoiceList q = new ChoiceList();
             q.SetItems(new string[] { "Low", "Medium", "High", "Very high", "Average bitrate" },
                 new string[] { "2–3 Mbps", "3–5 Mbps", "5–8 Mbps", "8–10 Mbps", "your kbps" });
             q.SelectedIndex = defQuality;
             q.Dock = DockStyle.Fill;
             q.Margin = new Padding(0);
-            g.Controls.Add(q);
+            c1.Controls.Add(q);
             FieldBox kb = new FieldBox();
             kb.Dock = DockStyle.Fill;
             kb.Height = S(38);
@@ -3199,34 +3224,34 @@ namespace EncodeMediaGui
             kb.Controls.Add(kg);
             kb.Visible = defQuality == AvgBitrate;
             q.SelectedIndexChanged += delegate { kb.Visible = q.SelectedIndex == AvgBitrate; };
-            g.Controls.Add(kb);
+            c1.Controls.Add(kb);
 
-            g.Controls.Add(SectionLabel("Resolution"));
+            c1.Controls.Add(SectionLabel("Resolution"));
             ChoiceList r = new ChoiceList();
             r.Segmented = true;
             r.SetItems(new string[] { "1080p", "720p" }, null);
             r.SelectedIndex = defRes;
             r.Dock = DockStyle.Fill;
             r.Margin = new Padding(0);
-            g.Controls.Add(r);
+            c1.Controls.Add(r);
 
-            g.Controls.Add(SectionLabel("Encoder"));
+            c2.Controls.Add(SectionLabel("Encoder", true));
             ChoiceList enc = new ChoiceList();
             enc.Segmented = true;
             enc.SetItems(EncoderNames, null);
             enc.SelectedIndex = defEncoder;
             enc.Dock = DockStyle.Fill;
             enc.Margin = new Padding(0);
-            g.Controls.Add(enc);
+            c2.Controls.Add(enc);
             Label encHint = new Label();
             encHint.Text = "Auto: NVIDIA if it works, else Intel Quick Sync, else the CPU. CPU (x265) works on any PC but is many times slower.";
             encHint.Tag = "faint";
             encHint.AutoSize = true;
-            encHint.MaximumSize = new Size(S(400), 0);
+            encHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
             encHint.Margin = new Padding(0, S(4), 0, 0);
-            g.Controls.Add(encHint);
+            c2.Controls.Add(encHint);
 
-            g.Controls.Add(SectionLabel("Keep from the original"));
+            c2.Controls.Add(SectionLabel("Keep from the original"));
             ToggleSwitch kTags = Toggle("Tags");
             ToggleSwitch kChapters = Toggle("Chapters");
             ToggleSwitch kCover = Toggle("Cover art and attachments");
@@ -3235,12 +3260,12 @@ namespace EncodeMediaGui
             kChapters.Checked = defKeepChapters;
             kCover.Checked = defKeepCover;
             kNames.Checked = defKeepNames;
-            g.Controls.Add(kTags);
-            g.Controls.Add(kChapters);
-            g.Controls.Add(kCover);
-            g.Controls.Add(kNames);
+            c2.Controls.Add(kTags);
+            c2.Controls.Add(kChapters);
+            c2.Controls.Add(kCover);
+            c2.Controls.Add(kNames);
 
-            g.Controls.Add(SectionLabel("Save to"));
+            c3.Controls.Add(SectionLabel("Save to", true));
             FieldBox of = new FieldBox();
             of.Dock = DockStyle.Fill;
             of.Height = S(38);
@@ -3273,57 +3298,58 @@ namespace EncodeMediaGui
             ofg.Controls.Add(tOut, 0, 0);
             ofg.Controls.Add(bOut, 1, 0);
             of.Controls.Add(ofg);
-            g.Controls.Add(of);
+            c3.Controls.Add(of);
             Label outHint = new Label();
             outHint.Text = "Leave empty to start with the folder you used last.";
             outHint.Tag = "faint";
             outHint.AutoSize = true;
+            outHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
             outHint.Margin = new Padding(0, S(4), 0, 0);
-            g.Controls.Add(outHint);
+            c3.Controls.Add(outHint);
 
-            g.Controls.Add(SectionLabel("Original files"));
+            c3.Controls.Add(SectionLabel("Original files"));
             ToggleSwitch tReplace = Toggle("Replace the original files");
             tReplace.Danger = true;
             tReplace.Checked = defReplace;
-            g.Controls.Add(tReplace);
+            c3.Controls.Add(tReplace);
             Label repHint = new Label();
-            repHint.Text = "After each encode is verified (same video length), the result is saved where the original is and the original is deleted permanently. This also turns on Delete the source files. Blu-ray / DVD folders are never replaced.";
+            repHint.Text = "After each encode is verified (same video length), the result is saved where the original is and the original is removed (see the Recycle Bin choice below). This also turns on Delete the source files. Blu-ray / DVD folders are never replaced.";
             repHint.Tag = "faint";
             repHint.AutoSize = true;
-            repHint.MaximumSize = new Size(S(400), 0);
+            repHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
             repHint.Margin = new Padding(0, 0, 0, S(4));
-            g.Controls.Add(repHint);
+            c3.Controls.Add(repHint);
             ToggleSwitch tRecycle = Toggle("Send removed originals to the Recycle Bin");
             tRecycle.Checked = defRecycle;
-            g.Controls.Add(tRecycle);
+            c3.Controls.Add(tRecycle);
             Label recHint = new Label();
             recHint.Text = "For Delete and Replace. Where the Recycle Bin can't take a file (network or USB drives, Recycle Bin switched off or too small), the original is kept instead. Off = deleted permanently.";
             recHint.Tag = "faint";
             recHint.AutoSize = true;
-            recHint.MaximumSize = new Size(S(400), 0);
+            recHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
             recHint.Margin = new Padding(0, 0, 0, S(4));
-            g.Controls.Add(recHint);
+            c3.Controls.Add(recHint);
 
-            g.Controls.Add(SectionLabel("Updates"));
+            c2.Controls.Add(SectionLabel("Updates"));
             ToggleSwitch tUpd = Toggle("Check for updates when the app starts");
             tUpd.Checked = defUpdateCheck;
-            g.Controls.Add(tUpd);
+            c2.Controls.Add(tUpd);
             FlatBtn bCheck = SmallBtn("Check now");
             bCheck.Margin = new Padding(0, S(2), 0, 0);
             bCheck.Click += delegate { CheckForUpdates(true); };
-            g.Controls.Add(bCheck);
+            c2.Controls.Add(bCheck);
             Label updHint = new Label();
             updHint.Text = "Asks github.com for the number of the latest version. Nothing else is sent, and nothing is downloaded or installed by itself.";
             updHint.Tag = "faint";
             updHint.AutoSize = true;
-            updHint.MaximumSize = new Size(S(400), 0);
+            updHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
             updHint.Margin = new Padding(0, S(4), 0, S(4));
-            g.Controls.Add(updHint);
+            c2.Controls.Add(updHint);
 
-            g.Controls.Add(SectionLabel("Log"));
+            c3.Controls.Add(SectionLabel("Log"));
             ToggleSwitch tLog = Toggle("Always show the log");
             tLog.Checked = defAlwaysLog;
-            g.Controls.Add(tLog);
+            c3.Controls.Add(tLog);
 
             FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.FlowDirection = FlowDirection.RightToLeft;
@@ -3380,10 +3406,12 @@ namespace EncodeMediaGui
             dlg.AcceptButton = null;
             dlg.CancelButton = bCancel;
 
-            // tall enough for everything (no scrolling) unless the screen is smaller
-            int contentH = g.GetPreferredSize(new Size(S(470) - S(28) - card.Padding.Horizontal, 0)).Height;
+            // wide enough for the three columns and tall enough for everything (no scrolling) unless the screen is smaller
+            int wantW = S(SettingsColW) * 3 + card.Padding.Horizontal + dlg.Padding.Horizontal + S(4);
+            int contentH = g.GetPreferredSize(new Size(S(SettingsColW) * 3, 0)).Height;
             int wantH = contentH + card.Padding.Vertical + dlg.Padding.Vertical + S(36) + S(12) + S(8);
-            dlg.ClientSize = new Size(S(470), Math.Min(wantH, Screen.FromControl(this).WorkingArea.Height - S(60)));
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            dlg.ClientSize = new Size(Math.Min(wantW, wa.Width - S(40)), Math.Min(wantH, wa.Height - S(60)));
             StyleTree(dlg, T.Back);
             dlg.HandleCreated += delegate
             {
