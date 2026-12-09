@@ -4,7 +4,7 @@ Shrink your Plex movie library without losing what matters. cVa Encoder for Plex
 
 ![cVa Encoder for Plex](docs/screenshot-dark.png)
 
-- **Fast:** uses the video encoder on your GPU: NVIDIA (NVENC) or Intel Quick Sync
+- **Fast:** uses the video encoder on your GPU, NVIDIA (NVENC) or Intel Quick Sync, or the CPU (x265) on any PC
 - **HDR kept:** Dolby Vision (profile 7 discs converted to 8.1, which Plex plays), HDR10+ and HDR10
 - **Predictable sizes:** quality presets aimed at a bitrate range, or a fixed average bitrate
 - **Your tracks only:** tick the audio and subtitle tracks to keep in each movie; audio can be copied or converted to E-AC-3 5.1
@@ -16,11 +16,11 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 ## Requirements
 
 - Windows 10 or 11, 64-bit
-- One of these:
+- For fast encoding, one of these:
   - an **NVIDIA** graphics card (GTX 10-series or newer)
   - an **Intel** processor with Quick Sync graphics (7th generation or newer for 10-bit HEVC; 11th generation or newer recommended)
 
-  AMD graphics cards are not supported.
+  Without them (for example with only an AMD graphics card), the app encodes on the **CPU**, which works on any PC but is many times slower.
 - [MKVToolNix](https://mkvtoolnix.download). The installer offers to install it for you.
 - Free disk space on the output drive of roughly the size of the largest movie
 
@@ -38,16 +38,20 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 ## Getting started
 
 1. **Choose where to save.** Under *Save to* on the right, click **Change** and pick a folder, such as a new folder in your Plex movies library. Use a different folder from the originals: files are never overwritten, so a movie that is already an `.mkv` in that same folder would be skipped.
-2. **Add movies.** Click **Add files** or **Add folder**, or drag movies or folders onto the queue. Supported: `.mkv .mp4 .mov .m4v .avi .ts .m2ts .wmv .webm`.
-3. **Tick the tracks to keep.** Click a movie in the queue. Its audio and subtitle tracks appear in *Tracks* below. **Nothing is ticked at first.** Tick at least one audio track for every movie, plus any subtitles you want. Unticked tracks are left out.
+2. **Add movies.** Click **Add files** or **Add folder**, or drag movies or folders onto the queue. Supported: `.mkv .mp4 .mov .m4v .avi .ts .m2ts .wmv .webm`, plus Blu-ray and DVD discs (see below).
+3. **Tick the tracks to keep.** Click a movie in the queue. Its audio and subtitle tracks appear in *Tracks* below. **Nothing is ticked at first.** Tick at least one audio track for every movie, plus any subtitles you want (**Select all** above each list ticks every track; press it again to clear them). Unticked tracks are left out.
    - To convert an audio track (for example TrueHD or DTS) to E-AC-3 5.1, which most devices play directly, highlight it and click **Convert highlighted audio to E-AC-3 5.1 / copy**.
 4. **Pick a quality** (see the table below). With no movie selected, the choice applies to every movie. With movies selected, it applies only to those, so each movie can have its own quality.
-5. **Pick a resolution:** 1080p or 720p. Larger pictures are scaled down; smaller ones are never scaled up.
+5. **Pick a resolution:** 1080p or 720p. Like the quality, it applies to the selected movies, or to all of them when none is selected; 720p shows next to the quality in the queue. Larger pictures are scaled down; smaller ones are never scaled up.
 6. Click **Start**. Each movie shows its progress, speed and time left. You can cancel at any time.
 
-**Adding movies while encoding:** you can keep adding movies (Add files, Add folder, or drag and drop) while a run is going. New movies show **New · not queued**. Tick their tracks, pick their quality, then press **Add to queue** (the Start button turns into it during a run). It queues the selected new movies, or all new movies if none is selected, and they show **Queued · next run**. Queued movies start by themselves when the current run ends, with the same output folder and options, and one summary appears at the end. Movies you never queued stay in the list for a later Start. Movies already in the running encode can't be changed or removed until it ends (Cancel stops it).
+**Adding movies while encoding:** you can keep adding movies (Add files, Add folder, or drag and drop) while a run is going. New movies show **New · not queued**. Tick their tracks, pick their quality and resolution, then press **Add to queue** (the Start button turns into it during a run). It queues the selected new movies, or all new movies if none is selected, and they show **Queued · next run**. Queued movies start by themselves when the current run ends, with the same output folder and "Remove from" options, and one summary appears at the end. Movies you never queued stay in the list for a later Start. Movies already in the running encode can't be changed or removed until it ends (Cancel stops it).
 
 ![Encoding in progress](docs/screenshot-encoding.png)
+
+**Blu-ray and DVD:** add a disc folder (one that holds `BDMV` or `VIDEO_TS`, or that folder itself), a disc in a drive, or an `.iso` image (with **Add files**). A folder of disc folders works too. Each disc is one movie, shown as *Name [Blu-ray]* or *[DVD]*. The app encodes the main title: on a Blu-ray the longest playlist (so a film split over several stream files is joined correctly; this needs MKVToolNix), on a DVD the largest title set. To pick another title, such as an extended cut, select the disc and click **Change title** next to *Tracks*. The app first copies the title, unchanged, into the temp folder (lossless), then encodes it like any other movie. The result is named after the disc folder, the `.iso` or the disc label. Copy-protected (encrypted) discs can't be read: use a decrypted backup. Disc folders are never deleted or replaced; an `.iso` file can be.
+
+**Free space:** before each movie the app estimates how much room the temp files and the result need, and stops that movie with a clear message if the drive is too full (instead of failing halfway).
 
 Encoded movies appear in the output folder only when they are complete. While a movie is being worked on, its files are kept in an `EncodeMedia-Temp` folder there, which Plex ignores.
 
@@ -59,7 +63,6 @@ Encoded movies appear in the output folder only when they are complete. While a 
 | Medium | 3-5 Mbps | 3-5 GB | most TVs; animation |
 | **High** (default) | 5-8 Mbps | 5-7 GB | big TVs; a good balance |
 | Very high | 8-10 Mbps | 7-9 GB | large screens, grainy films |
-| Extreme | 10-15 Mbps | 9-13 GB | when quality matters more than space |
 | Average bitrate | your choice | bitrate × length | an exact size (like HandBrake's "Avg Bitrate") |
 
 \* Video only. Kept audio tracks add to this, and a lossless track such as TrueHD Atmos can add several GB.
@@ -68,9 +71,26 @@ Before each movie, the presets spend 1-2 minutes encoding short samples. This fi
 
 ### Other options
 
+- **Encoder:** *Auto* (NVIDIA if it works, else Intel Quick Sync, else the CPU), *NVIDIA*, *Intel* or *CPU*. One encoder is used for the whole run. *CPU* uses x265 (10-bit) and works on any PC, but is many times slower than a graphics card: a 2-hour film can take several hours. If the chosen graphics encoder can't be started on the PC, the run stops with a message; choose *Auto* then. A single encode can't be split between the CPU and the graphics card.
 - **Remove from the encoded files:** tags, chapters, cover art and track names. All are on by default; switch off what you want to keep.
-- **Delete the source files:** deletes each original **permanently** (not to the Recycle Bin), but only after its encoded file has been checked to be complete. It turns itself off again after every run. **Keep a backup** until you're happy with the results.
-- **Top-right buttons:** open the output folder, open the logs, and switch between dark and light mode.
+- **Delete the source files:** removes each original, but only after its encoded file has been checked to be complete. Originals go to the **Recycle Bin** (a Settings choice, on by default). Where the Recycle Bin can't take a file (network or USB drives, a Recycle Bin that is switched off or too small for the file), the original is kept instead. With the Settings choice off, originals are deleted permanently. It turns itself off again after every run. During a run you can switch it on or off for the movies you add to the queue: whatever it is set to when you press **Add to queue** is used for those movies (they show "delete source"); the running encode keeps the choice it started with. **Keep a backup** until you're happy with the results.
+- **Replace the original files:** once a movie's encode has been checked (its video is the same length as the original's), the new `.mkv` is saved where the original is, and the original is removed (to the Recycle Bin, as for *Delete*). For example, `Movies\Film.mp4` becomes `Movies\Film.mkv`, and `Movies\Film.mkv` is swapped for the new one. Ticking it also ticks *Delete the source files*. If the check fails, the original is kept and the result goes to the output folder instead. Like *Delete*, it is reset after each run (to your Settings choice), and during a run it applies to the movies you add to the queue (they show "replace original").
+- **When everything is done:** *Nothing*, *Sleep* or *Shut down*. After the whole queue (including movies added during the run) has finished, a 60-second countdown appears with **Cancel**, then the PC sleeps or shuts down. It is used once and then goes back to *Nothing*; a cancelled run never triggers it. When the app isn't in front, a Windows notification also tells you the queue has finished.
+- **Top-right buttons:** open the output folder, open the logs, switch between dark and light mode, and open **Settings** (the gear).
+
+### Settings (your defaults)
+
+The gear button opens **Settings**, where you choose what the app starts with:
+- **Tracks of new movies:** tick all audio tracks and/or all subtitle tracks automatically when a movie is added (otherwise nothing is ticked).
+- **Quality** and **Resolution** for new movies (including an average bitrate in kbps), and the **Encoder** the app starts with.
+- **Keep from the original:** tags, chapters, cover art and attachments, track names. Ticked items are kept; the rest are removed.
+- **Save to:** the default output folder. Leave it empty to start with the folder you used last.
+- **Replace the original files:** start with *Replace the original files* (and so *Delete the source files*) ticked.
+- **Send removed originals to the Recycle Bin** (on by default): used by *Delete* and *Replace*. Off = deleted permanently.
+- **Updates:** **Check now**, or switch on *Check for updates when the app starts*. It only asks github.com for the latest version number; nothing is downloaded or installed by itself. When a newer version exists, a button at the top right opens its download page. Off by default.
+- **Always show the log:** opens the log panel at start-up and whenever an encode starts.
+
+Changes you make in the main window apply until you close the app; the next start uses your Settings again.
 
 ![Light mode](docs/screenshot-light.png)
 
@@ -83,10 +103,14 @@ Before each movie, the presets spend 1-2 minutes encoding short samples. This fi
 **A movie failed.** The log opens by itself at the bottom of the window. For full details, click the logs button (top right). It opens `%LOCALAPPDATA%\EncodeMedia\Logs`, which has one log per movie plus `encode_summary.csv`. Common causes:
 - MKVToolNix isn't installed.
 - The graphics driver is outdated. Update it from NVIDIA or Intel.
-- The PC has neither an NVIDIA card nor Intel Quick Sync (for example only an AMD card).
+- *NVIDIA* or *Intel* is chosen as the encoder, but that one isn't available on this PC. Choose *Auto*.
 - The output drive is full.
 
-**A movie was skipped.** An encoded file with the same name already exists in the output folder. Nothing is overwritten, so move or delete the old one first.
+**A movie was skipped.** An encoded file with the same name already exists in the output folder (or, with *Replace the original files*, next to the original). Nothing is overwritten, so move or delete the old one first.
+
+**"Not enough free space".** The message names the drive and how much is needed. Free up space there, or choose an output folder on another drive.
+
+**A Blu-ray or DVD failed at "Copying the title".** The disc is most likely copy-protected. Use a decrypted backup of it.
 
 **The file is bigger or smaller than I expected.** The bitrate range covers the video only; audio comes on top. Very clean or very grainy films can land slightly outside the range. Try the next preset up or down, or use *Average bitrate*.
 
@@ -112,7 +136,7 @@ Team roles:
 
 Changes from anyone else (pull requests) are reviewed by a committer before they are merged.
 
-**Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network use is the installer's optional MKVToolNix install with winget, which it asks about first.
+**Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network use is the installer's optional MKVToolNix install with winget, which it asks about first, and the update check, which only runs when you press **Check now** or switch it on in Settings (it is off by default) and only asks github.com for the latest version number.
 
 ## For developers
 

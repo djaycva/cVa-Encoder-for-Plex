@@ -20,7 +20,7 @@
     One log per file goes to LogDir. One CSV row per file goes to LogDir\encode_summary.csv.
 
 .PARAMETER Quality
-    Default quality preset: Low, Medium, High, VeryHigh or Extreme (a FileList line can give a file its own),
+    Default quality preset: Low, Medium, High or VeryHigh (a FileList line can give a file its own),
     or an average video bitrate in kbps such as 9000k (like HandBrake's "Avg Bitrate").
     When omitted you are asked to choose from a menu.
 
@@ -57,6 +57,21 @@
 .PARAMETER KeepSource
     Never delete the source files, whatever DeleteSourceWhenDone says.
 
+.PARAMETER Encoder
+    Auto (default): NVIDIA NVENC if it works, else Intel Quick Sync, else the CPU. NVENC, QSV or CPU: only that one.
+    CPU = x265 (software, preset medium): works on any PC, but is many times slower than a graphics card.
+
+.PARAMETER RecycleSource
+    Deleted sources go to the Recycle Bin instead of being deleted permanently. Where the Recycle Bin can't take a file
+    (network or removable drives, Recycle Bin off or too small) the source is kept.
+
+.PARAMETER DiscTitle
+    With -ListAudio: which title of a Blu-ray / DVD to list the tracks of (1 = first in the TITLE list; 0 = the main title).
+
+.PARAMETER ReplaceSource
+    Replace each original: after the result is verified (video length within 2 seconds) it is saved as <source folder>\<name>.mkv
+    and the source is deleted. Unverified results go to the output folder and the source is kept. Disc folders are never replaced.
+
 .PARAMETER AudioMode
     Copy (default): audio tracks are passed through untouched. Eac3: every kept track is converted to E-AC-3
     (Dolby Digital Plus), at most 5.1 (7.1 is downmixed, stereo stays stereo). Tracks that are already E-AC-3 with
@@ -71,7 +86,9 @@
     With -InputFile: print the audio (TRACK|...) and subtitle (SUB|...) tracks of that file (used by EncodeMedia.exe) and exit.
 
 .NOTES
-    A FileList line may be:  path<TAB>audio tracks<TAB>subtitle tracks<TAB>audio tracks to convert to E-AC-3 (source track numbers)<TAB>quality preset
+    A FileList line may be:  path<TAB>audio tracks<TAB>subtitle tracks<TAB>audio tracks to convert to E-AC-3 (source track numbers)<TAB>quality preset<TAB>resolution (1080p or 720p)<TAB>delete or keep (the source after a verified encode; overrides -KeepSource)<TAB>replace (put the result where the source is, see -ReplaceSource)<TAB>disc title number (0 or empty = the main title)
+    Inputs may also be Blu-ray / DVD folders (holding BDMV or VIDEO_TS) and .iso images: the main title is copied losslessly to an MKV
+    in the temp folder and then encoded. Copy-protected (encrypted) discs can't be read.
     Subtitle tracks: empty = keep all, numbers (1 = first subtitle track) and/or language codes, or "none" = keep no subtitles.
 
 .PARAMETER PauseAtEnd
@@ -92,6 +109,10 @@ param(
     [string]$FileList,
     [string]$OutputFolder,
     [switch]$KeepSource,
+    [switch]$ReplaceSource,
+    [switch]$RecycleSource,
+    [ValidateSet('Auto', 'NVENC', 'QSV', 'CPU')][string]$Encoder = 'Auto',
+    [int]$DiscTitle = 0,
     [switch]$KeepTags,
     [switch]$KeepChapters,
     [switch]$KeepCover,
@@ -173,18 +194,18 @@ if ($Resolution -eq '720p') { $MaxWidth = 1280; $MaxHeight = 720 }
 # Speed is always the slowest, best-compressing setting.
 $QsvPreset   = 'slow'           # Intel QSV preset
 $NvencPreset = 'p7'             # NVIDIA NVENC preset: p7 = slowest / best quality
+$X265Preset  = 'medium'         # CPU (x265) preset: slower presets compress a little better but take far longer
 
 # Quality presets: a video bitrate range in Mbps. Before each encode, short samples are encoded and the quality number
 # (QSV global_quality / NVENC cq; lower = better and bigger) is adjusted until the predicted bitrate is inside the range.
-# qsv / nvenc are the starting numbers; the NVENC ones are estimates.
+# qsv / nvenc / cpu (x265 CRF) are the starting numbers; the NVENC and CPU ones are estimates.
 $QualityPresets = [ordered]@{
-    Low      = @{ Label = 'Low';       MinMbps = 2;  MaxMbps = 3;  qsv = 25; nvenc = 27 }
-    Medium   = @{ Label = 'Medium';    MinMbps = 3;  MaxMbps = 5;  qsv = 23; nvenc = 25 }
-    High     = @{ Label = 'High';      MinMbps = 5;  MaxMbps = 8;  qsv = 21; nvenc = 23 }
-    VeryHigh = @{ Label = 'Very High'; MinMbps = 8;  MaxMbps = 10; qsv = 19; nvenc = 21 }
-    Extreme  = @{ Label = 'Extreme';   MinMbps = 10; MaxMbps = 15; qsv = 17; nvenc = 19 }
+    Low      = @{ Label = 'Low';       MinMbps = 2;  MaxMbps = 3;  qsv = 25; nvenc = 27; cpu = 25 }
+    Medium   = @{ Label = 'Medium';    MinMbps = 3;  MaxMbps = 5;  qsv = 23; nvenc = 25; cpu = 23 }
+    High     = @{ Label = 'High';      MinMbps = 5;  MaxMbps = 8;  qsv = 21; nvenc = 23; cpu = 21 }
+    VeryHigh = @{ Label = 'Very High'; MinMbps = 8;  MaxMbps = 10; qsv = 19; nvenc = 21; cpu = 19 }
 }
-$QualityAliases = @{ Balanced = 'Medium' }     # names used by earlier versions
+$QualityAliases = @{ Balanced = 'Medium'; Extreme = 'VeryHigh' }     # names used by earlier versions (Extreme was removed in 2.6)
 $QualityLimits  = @(12, 36)     # the quality number is never set outside this (lowest = biggest)
 $SampleCount    = 8             # samples spread over the film
 $SampleSeconds  = 15
@@ -194,7 +215,7 @@ $DefaultPreset = 'High'
 #  END OF SETTINGS
 # =====================================================================
 
-$VideoExtensions = @('.mkv', '.mp4', '.mov')
+$VideoExtensions = @('.mkv', '.mp4', '.mov', '.iso')
 $DecoderMap      = @{ hevc = 'hevc_qsv'; h264 = 'h264_qsv'; mpeg2video = 'mpeg2_qsv'; vp9 = 'vp9_qsv'; av1 = 'av1_qsv' }
 $Hdr10Tags       = @('-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', '-color_range', 'tv')
 
@@ -204,11 +225,17 @@ $script:Step      = 'start'
 $script:EncodeQuality = 15          # the number for the active encoder, set per file from the preset
 $script:QualityName   = 'High'
 $script:FileQuality   = @{}          # full path (lower case) -> quality preset from the file list
+$script:FileRes       = @{}          # full path (lower case) -> 1080p / 720p from the file list
+$script:FileDelete    = @{}          # full path (lower case) -> $true / $false: delete the source after a verified encode
+$script:RunDelete     = $true        # the run's delete choice (after -KeepSource)
+$script:FileReplace   = @{}          # full path (lower case) -> $true: put the result where the source was (after verifying it)
+$script:FileTitle     = @{}          # full path (lower case) -> disc title number (1 = first in the list; 0 = the main title)
+$script:ProbeExtra    = @()          # extra ffprobe options (bigger probe for Blu-ray / DVD sources)
 $script:RateRange     = $null        # @(min, max) Mbps of the active preset; $null for a fixed number
 $script:PredictedMbps = $null        # video bitrate predicted from the samples
 $script:TargetKbps    = 0            # average-bitrate mode ("9000k"); 0 = constant quality
 $script:SampleAttempt = -1           # which encode attempt worked for the samples
-$script:ActiveEncoder = 'qsv'          # set by Resolve-Encoder: 'nvenc' or 'qsv'
+$script:ActiveEncoder = 'qsv'          # set by Resolve-Encoder: 'nvenc', 'qsv' or 'cpu'
 $script:ActivePreset  = $QsvPreset
 
 # ---------------------------------------------------------------------
@@ -490,7 +517,7 @@ $script:AudioNote = ''
 function Get-AudioStreams {
     param([string]$Path)
     $ErrorActionPreference = 'Continue'
-    $raw = & $FFprobe -v error -select_streams 'a' -show_streams -of json -i $Path
+    $raw = & $FFprobe -v error @script:ProbeExtra -select_streams 'a' -show_streams -of json -i $Path
     if ($LASTEXITCODE -ne 0 -or -not $raw) { return @() }
     try { $j = (@($raw) -join "`n") | ConvertFrom-Json } catch { return @() }
     $list = @()
@@ -539,7 +566,7 @@ function Select-AudioStreams {
 function Get-SubStreams {
     param([string]$Path)
     $ErrorActionPreference = 'Continue'
-    $raw = & $FFprobe -v error -select_streams 's' -show_streams -of json -i $Path
+    $raw = & $FFprobe -v error @script:ProbeExtra -select_streams 's' -show_streams -of json -i $Path
     if ($LASTEXITCODE -ne 0 -or -not $raw) { return @() }
     try { $j = (@($raw) -join "`n") | ConvertFrom-Json } catch { return @() }
     $list = @()
@@ -640,21 +667,398 @@ function Get-AudioFfArgs {
 }
 
 # Prints the audio tracks of the given files as TRACK|number|codec|channels|language|title|default lines (for EncodeMedia.exe).
+# For a Blu-ray / DVD also TITLE|number|label|seconds|bytes|main lines (the titles to choose from; -DiscTitle picks one).
 function Invoke-ListAudio {
     try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
     if (-not (Test-Path -LiteralPath $FFprobe)) { [Console]::Out.WriteLine("ERROR|ffprobe was not found: $FFprobe"); exit 1 }
     foreach ($f in @($InputFile)) {
-        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { [Console]::Out.WriteLine("ERROR|File not found: $f"); exit 1 }
-        foreach ($a in @(Get-AudioStreams $f)) {
-            $title = ($a.Title -replace '[\|\r\n\t]', ' ')
-            [Console]::Out.WriteLine(('TRACK|{0}|{1}|{2}|{3}|{4}|{5}' -f $a.Track, $a.Codec, $a.Channels, $a.Lang, $title, $a.Default))
+        $probe = $f
+        $disc = $null
+        if (Test-DiscSource $f) {
+            # a Blu-ray / DVD: the tracks of the chosen title, in the order the disc copy will have them
+            try { $disc = Open-DiscSource $f $DiscTitle } catch { [Console]::Out.WriteLine("ERROR|$($_.Exception.Message)"); exit 1 }
+            foreach ($tt in $disc.Titles) {
+                [Console]::Out.WriteLine(('TITLE|{0}|{1}|{2}|{3}|{4}' -f $tt.Number, ($tt.Label -replace '[\|\r\n\t]', ' '), [math]::Round($tt.Seconds), $tt.Bytes, [int]($tt.Number -eq $disc.MainNumber)))
+            }
+            $probe = $disc.Input
+            $script:ProbeExtra = $DiscProbe
         }
-        foreach ($sb in @(Get-SubStreams $f)) {
-            $stitle = ($sb.Title -replace '[\|\r\n\t]', ' ')
-            [Console]::Out.WriteLine(('SUB|{0}|{1}|{2}|{3}|{4}|{5}' -f $sb.Track, $sb.Codec, $sb.Lang, $stitle, $sb.Default, $sb.Forced))
+        elseif (-not (Test-Path -LiteralPath $f -PathType Leaf)) { [Console]::Out.WriteLine("ERROR|File not found: $f"); exit 1 }
+        try {
+            if ($disc -and $disc.Mode -eq 'mkvmerge') {
+                try { $mt = Get-MkvmergeTracks $disc.Input } catch { [Console]::Out.WriteLine("ERROR|$($_.Exception.Message)"); exit 1 }
+                $audio = $mt.Audio; $subs = $mt.Subs
+            }
+            else {
+                $audio = @(Get-AudioStreams $probe); $subs = @(Get-SubStreams $probe)
+            }
+            foreach ($a in @($audio)) {
+                $title = ($a.Title -replace '[\|\r\n\t]', ' ')
+                [Console]::Out.WriteLine(('TRACK|{0}|{1}|{2}|{3}|{4}|{5}' -f $a.Track, $a.Codec, $a.Channels, $a.Lang, $title, $a.Default))
+            }
+            foreach ($sb in @($subs)) {
+                $stitle = ($sb.Title -replace '[\|\r\n\t]', ' ')
+                [Console]::Out.WriteLine(('SUB|{0}|{1}|{2}|{3}|{4}|{5}' -f $sb.Track, $sb.Codec, $sb.Lang, $stitle, $sb.Default, $sb.Forced))
+            }
         }
+        finally { Close-DiscSource $disc; $script:ProbeExtra = @() }
     }
     exit 0
+}
+
+# ---------------------------------------------------------------------
+#  Blu-ray and DVD. A disc folder (one that holds BDMV or VIDEO_TS) or an .iso image counts as one movie: one of its
+#  titles (the main one unless another is chosen) is first copied losslessly into an MKV in the job folder, and that
+#  MKV is then encoded like any other file.
+#  Blu-ray titles are the playlists (BDMV\PLAYLIST\*.mpls), copied with mkvmerge, which joins films that are split over
+#  several clips. Main title = the longest playlist that doesn't repeat a clip. Without playlists: the .m2ts files.
+#  DVD titles are the title sets (VTS_xx_1.VOB, _2, ...); main title = the one with the most data.
+#  Copy-protected (encrypted) discs can't be read: use a decrypted backup.
+# ---------------------------------------------------------------------
+$DiscProbe = @('-analyzeduration', '300M', '-probesize', '300M')   # subtitles on discs can start late
+$MinTitleSeconds = 120   # shorter Blu-ray playlists (menus, trailers) are not listed
+
+# The folder that holds BDMV or VIDEO_TS (the BDMV / VIDEO_TS folder itself may be given), or $null.
+function Get-DiscRoot {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Container)) { return $null }
+    $p = $Path
+    $leaf = Split-Path -Leaf $p.TrimEnd('\')
+    if ($leaf -ieq 'BDMV' -or $leaf -ieq 'VIDEO_TS') { $p = Split-Path -Parent $p.TrimEnd('\'); if (-not $p) { return $null } }
+    if (Test-Path -LiteralPath (Join-Path $p 'BDMV\STREAM') -PathType Container) { return $p }
+    if (Test-Path -LiteralPath (Join-Path $p 'VIDEO_TS') -PathType Container) { return $p }
+    return $null
+}
+
+function Test-DiscSource {
+    param([string]$Path)
+    if ((Test-Path -LiteralPath $Path -PathType Leaf) -and ([System.IO.Path]::GetExtension($Path) -ieq '.iso')) { return $true }
+    return [bool](Get-DiscRoot $Path)
+}
+
+# Name for the output file: the disc folder's name (a drive's volume label for a disc in a drive), or the .iso's name.
+function Get-DiscName {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path -PathType Leaf) { return [System.IO.Path]::GetFileNameWithoutExtension($Path) }
+    $root = Get-DiscRoot $Path
+    $name = Split-Path -Leaf $root.TrimEnd('\')
+    if (-not $name -or $name -match ':') {
+        $name = ''
+        try { $name = ([System.IO.DriveInfo]::new($root.Substring(0, 1))).VolumeLabel } catch { }
+        if (-not $name) { $name = 'Disc' }
+    }
+    return ($name -replace '[\\/:*?"<>|]', '_')
+}
+
+function Format-Hms {
+    param([double]$Seconds)
+    $t = [TimeSpan]::FromSeconds([math]::Round($Seconds))
+    return '{0}:{1:00}:{2:00}' -f [int][math]::Floor($t.TotalHours), $t.Minutes, $t.Seconds
+}
+
+# Reads a Blu-ray playlist (.mpls): its clips (in play order) and length. $null if it can't be read.
+function Read-Mpls {
+    param([string]$Path)
+    try {
+        $b = [System.IO.File]::ReadAllBytes($Path)
+        if ($b.Length -lt 20 -or [System.Text.Encoding]::ASCII.GetString($b, 0, 4) -ne 'MPLS') { return $null }
+        $u32 = { param($o) ([uint32]$b[$o] -shl 24) -bor ([uint32]$b[$o + 1] -shl 16) -bor ([uint32]$b[$o + 2] -shl 8) -bor [uint32]$b[$o + 3] }
+        $u16 = { param($o) ([int]$b[$o] -shl 8) -bor [int]$b[$o + 1] }
+        $pl = [int](& $u32 8)
+        $items = & $u16 ($pl + 6)
+        $pos = $pl + 10
+        $clips = @()
+        $ticks = 0.0
+        for ($i = 0; $i -lt $items; $i++) {
+            $len = & $u16 $pos
+            $clips += [System.Text.Encoding]::ASCII.GetString($b, $pos + 2, 5)
+            $in = [double](& $u32 ($pos + 14)); $out = [double](& $u32 ($pos + 18))
+            if ($out -gt $in) { $ticks += ($out - $in) }
+            $pos += $len + 2
+        }
+        return [pscustomobject]@{ Clips = $clips; Seconds = $ticks / 45000.0 }
+    }
+    catch { return $null }
+}
+
+# The titles of a disc, longest / biggest first: Number (1 = first), Label, Seconds, Bytes, Mode, Input, Main.
+function Get-DiscTitles {
+    param([string]$Root)
+    $list = @()
+    $bd = Join-Path $Root 'BDMV\STREAM'
+    if (Test-Path -LiteralPath $bd -PathType Container) {
+        $sizes = @{}
+        foreach ($m in @(Get-ChildItem -LiteralPath $bd -File | Where-Object { $_.Extension -ieq '.m2ts' })) { $sizes[$m.BaseName] = [long]$m.Length }
+        $plDir = Join-Path $Root 'BDMV\PLAYLIST'
+        $seen = @{}
+        if (Test-Path -LiteralPath $plDir -PathType Container) {
+            foreach ($p in @(Get-ChildItem -LiteralPath $plDir -File | Where-Object { $_.Extension -ieq '.mpls' })) {
+                $m = Read-Mpls $p.FullName
+                if (-not $m -or $m.Seconds -lt $MinTitleSeconds) { continue }
+                $sig = ($m.Clips -join ',') + '|' + [math]::Round($m.Seconds)
+                if ($seen.ContainsKey($sig)) { continue }   # the same film under another playlist number
+                $seen[$sig] = $true
+                $bytes = [long]0
+                foreach ($c in ($m.Clips | Select-Object -Unique)) { if ($sizes.ContainsKey($c)) { $bytes += $sizes[$c] } }
+                $repeats = (@($m.Clips | Select-Object -Unique).Count -lt $m.Clips.Count)
+                $clipPaths = @($m.Clips | ForEach-Object { Join-Path $bd "$_.m2ts" } | Where-Object { Test-Path -LiteralPath $_ })
+                $list += [pscustomobject]@{ Label = "$($p.Name), $(Format-Hms $m.Seconds), $($m.Clips.Count) clip(s)"; Seconds = $m.Seconds; Bytes = $bytes
+                                            Mode = 'mkvmerge'; Input = $p.FullName; Repeats = $repeats; Number = 0; ClipPaths = $clipPaths }
+            }
+        }
+        if ($list.Count -gt 0) {
+            $list = @($list | Sort-Object @{ Expression = 'Seconds'; Descending = $true }, @{ Expression = 'Bytes'; Descending = $true })
+            $main = @($list | Where-Object { -not $_.Repeats }) | Select-Object -First 1   # playlists that repeat clips are often decoys
+            if (-not $main) { $main = $list[0] }
+        }
+        else {
+            # no usable playlists: each .m2ts file is a title
+            foreach ($m in @(Get-ChildItem -LiteralPath $bd -File | Where-Object { $_.Extension -ieq '.m2ts' } | Sort-Object Length -Descending)) {
+                $list += [pscustomobject]@{ Label = "$($m.Name), $([math]::Round($m.Length / 1GB, 2)) GB"; Seconds = 0; Bytes = [long]$m.Length
+                                            Mode = 'ffmpeg'; Input = $m.FullName; Repeats = $false; Number = 0 }
+            }
+            if ($list.Count -eq 0) { throw "No .m2ts files in $bd" }
+            $main = $list[0]
+        }
+        $kind = 'Blu-ray'
+    }
+    else {
+        $vobs = @(Get-ChildItem -LiteralPath (Join-Path $Root 'VIDEO_TS') -File | Where-Object { $_.Name -match '^VTS_\d\d_[1-9]\.VOB$' })
+        foreach ($set in @($vobs | Group-Object { $_.Name.Substring(4, 2) })) {
+            $parts = @($set.Group | Sort-Object Name)
+            $bytes = [long](($parts | Measure-Object Length -Sum).Sum)
+            $inp = $parts[0].FullName
+            if ($parts.Count -gt 1) { $inp = 'concat:' + (($parts | ForEach-Object { $_.FullName }) -join '|') }
+            $list += [pscustomobject]@{ Label = "Title set $($set.Name), $([math]::Round($bytes / 1GB, 2)) GB, $($parts.Count) VOB"; Seconds = 0; Bytes = $bytes
+                                        Mode = 'ffmpeg'; Input = $inp; Repeats = $false; Number = 0 }
+        }
+        if ($list.Count -eq 0) { throw "No title VOB files in $(Join-Path $Root 'VIDEO_TS')" }
+        $list = @($list | Sort-Object Bytes -Descending)
+        $main = $list[0]
+        $kind = 'DVD'
+    }
+    $list = @($list | Select-Object -First 20)
+    for ($i = 0; $i -lt $list.Count; $i++) { $list[$i].Number = $i + 1 }
+    return [pscustomobject]@{ Kind = $kind; Titles = $list; Main = $main }
+}
+
+# Mounts an .iso if needed and picks a title ($Title = its number in the list; 0 = the main title).
+# Returns Kind, Mode (mkvmerge = a Blu-ray playlist, else ffmpeg), Input, Bytes, Seconds, Title (label), Number,
+# MainNumber, Titles, Mounted.
+function Open-DiscSource {
+    param([string]$Path, [int]$Title = 0)
+    $mounted = $null
+    $root = $null
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        $img = Get-DiskImage -ImagePath $Path -ErrorAction Stop
+        if (-not $img.Attached) {
+            $img = Mount-DiskImage -ImagePath $Path -Access ReadOnly -StorageType ISO -PassThru -ErrorAction Stop
+            $mounted = $Path
+        }
+        $letter = $null
+        for ($i = 0; $i -lt 20 -and -not $letter; $i++) {
+            $letter = (Get-DiskImage -ImagePath $Path | Get-Volume -ErrorAction SilentlyContinue | Select-Object -First 1).DriveLetter
+            if (-not $letter) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($letter) { $root = Get-DiscRoot "$($letter):\" }
+        if (-not $root) {
+            if ($mounted) { Dismount-DiskImage -ImagePath $Path -ErrorAction SilentlyContinue | Out-Null }
+            throw "No BDMV or VIDEO_TS folder was found in the disc image: $Path"
+        }
+    }
+    else {
+        $root = Get-DiscRoot $Path
+        if (-not $root) { throw "Not a Blu-ray or DVD folder: $Path" }
+    }
+    try { $dt = Get-DiscTitles $root }
+    catch { Close-DiscSource ([pscustomobject]@{ Mounted = $mounted }); throw }
+    $pick = $dt.Main
+    if ($Title -gt 0 -and $Title -le $dt.Titles.Count) { $pick = $dt.Titles[$Title - 1] }
+    $mode = $pick.Mode; $inp = $pick.Input
+    if ($mode -eq 'mkvmerge') {
+        # mkvmerge joins the clips of a playlist; if it is missing or can't read this playlist, ffmpeg joins the clips instead
+        $ok = $false
+        if (Test-Path -LiteralPath $Mkvmerge) {
+            $ErrorActionPreference = 'Continue'
+            $raw = & $Mkvmerge -J $inp
+            try { $ok = [bool](Get-Prop (Get-Prop ((@($raw) -join "`n") | ConvertFrom-Json) 'container') 'recognized') } catch { }
+        }
+        if (-not $ok) {
+            $clips = @($pick.ClipPaths)
+            if ($clips.Count -eq 0) { Close-DiscSource ([pscustomobject]@{ Mounted = $mounted }); throw "The clips of playlist $(Split-Path -Leaf $inp) were not found." }
+            $mode = 'ffmpeg'
+            $inp = $(if ($clips.Count -gt 1) { 'concat:' + ($clips -join '|') } else { $clips[0] })
+        }
+    }
+    return [pscustomobject]@{ Kind = $dt.Kind; Mode = $mode; Input = $inp; Bytes = $pick.Bytes; Seconds = $pick.Seconds
+                              Title = $pick.Label; Number = $pick.Number; MainNumber = $dt.Main.Number; Titles = $dt.Titles; Mounted = $mounted }
+}
+
+function Close-DiscSource {
+    param($Disc)
+    if ($Disc -and $Disc.Mounted) { try { Dismount-DiskImage -ImagePath $Disc.Mounted -ErrorAction Stop | Out-Null } catch { } }
+}
+
+# Audio and subtitle tracks of a Blu-ray playlist as mkvmerge will copy them (same fields as Get-AudioStreams / Get-SubStreams).
+function Get-MkvmergeTracks {
+    param([string]$Source)
+    $ErrorActionPreference = 'Continue'
+    $raw = & $Mkvmerge -J $Source
+    $j = $null
+    try { $j = (@($raw) -join "`n") | ConvertFrom-Json } catch { }
+    if (-not $j -or -not (Get-Prop (Get-Prop $j 'container') 'recognized')) { throw "MKVToolNix could not read the Blu-ray playlist: $Source" }
+    $codecs = @{ 'A_TRUEHD' = 'truehd'; 'A_MLP' = 'truehd'; 'A_DTS' = 'dts'; 'A_AC3' = 'ac3'; 'A_EAC3' = 'eac3'; 'A_FLAC' = 'flac'; 'A_AAC' = 'aac'
+                 'A_MPEG/L2' = 'mp2'; 'A_MPEG/L3' = 'mp3'; 'A_PCM/INT/LIT' = 'pcm_bluray'; 'A_PCM/INT/BIG' = 'pcm_bluray'; 'A_OPUS' = 'opus'
+                 'S_HDMV/PGS' = 'hdmv_pgs_subtitle'; 'S_HDMV/TEXTST' = 'hdmv_text_subtitle'; 'S_TEXT/UTF8' = 'subrip'; 'S_VOBSUB' = 'dvd_subtitle' }
+    $audio = @(); $subs = @()
+    foreach ($t in @(Get-Prop $j 'tracks')) {
+        if (-not $t) { continue }
+        $p = Get-Prop $t 'properties'
+        $cid = [string](Get-Prop $p 'codec_id')
+        $codec = $(if ($codecs.ContainsKey($cid)) { $codecs[$cid] } else { ([string](Get-Prop $t 'codec')).ToLowerInvariant() })
+        $lang = [string](Get-Prop $p 'language')
+        if ($lang -eq 'und') { $lang = '' }
+        $type = [string](Get-Prop $t 'type')
+        if ($type -eq 'audio') {
+            $audio += [pscustomobject]@{ Track = $audio.Count + 1; Codec = $codec; Channels = [int](Get-Prop $p 'audio_channels'); Lang = $lang
+                                         Title = [string](Get-Prop $p 'track_name'); Default = [int][bool](Get-Prop $p 'default_track') }
+        }
+        elseif ($type -eq 'subtitles') {
+            $subs += [pscustomobject]@{ Track = $subs.Count + 1; Codec = $codec; Lang = $lang; Title = [string](Get-Prop $p 'track_name')
+                                        Default = [int][bool](Get-Prop $p 'default_track'); Forced = [int][bool](Get-Prop $p 'forced_track') }
+        }
+    }
+    return [pscustomobject]@{ Audio = $audio; Subs = $subs }
+}
+
+# The job (temp) folder name for a source: the disc name for a Blu-ray / DVD, else the file name.
+function Get-JobBase {
+    param($Item)
+    if (Test-DiscSource $Item.FullName) { return (Get-DiscName $Item.FullName) }
+    return $Item.BaseName
+}
+
+# Copies the chosen title into an MKV with every track. Blu-ray playlist: mkvmerge (joins the clips; disc PCM audio
+# becomes plain PCM). Otherwise ffmpeg (disc PCM audio becomes FLAC). Both lossless.
+function Copy-DiscTitle {
+    param($Disc, [string]$Dest)
+    if ($Disc.Mode -eq 'mkvmerge') {
+        $rc = Invoke-Native $Mkvmerge @('--gui-mode', '-o', "$Dest.part", $Disc.Input)
+        Write-Log "mkvmerge (disc copy) exit code: $rc"
+        # 1 = finished with warnings (common for discs)
+        if ($rc -gt 1 -or -not (Test-Path -LiteralPath "$Dest.part")) { return $false }
+        Move-Item -LiteralPath "$Dest.part" -Destination $Dest -Force
+        return $true
+    }
+    $script:ProbeExtra = $DiscProbe
+    try { $audio = @(Get-AudioStreams $Disc.Input) } finally { $script:ProbeExtra = @() }
+    $dur = 0.0
+    $d = & $FFprobe -v error @DiscProbe -show_entries format=duration -of 'default=noprint_wrappers=1:nokey=1' -i $Disc.Input
+    if ($d) { $x = ConvertTo-Seconds ((@($d) | Select-Object -First 1).ToString().Trim()); if ($x) { $dur = $x } }
+    $a = @('-y') + $FfQuiet + @('-fflags', '+genpts') + $DiscProbe + @('-i', $Disc.Input, '-map', '0:v:0', '-map', '0:a?', '-map', '0:s?', '-c', 'copy')
+    foreach ($s in $audio) { if ($s.Codec -like 'pcm_*') { $a += @("-c:a:$($s.Ord)", 'flac') } }
+    $a += @('-max_interleave_delta', '0', '-f', 'matroska', "$Dest.part")
+    Start-FfReport
+    $rc = Invoke-Native $FFmpeg $a -Duration $dur
+    Stop-FfReport 'disc copy'
+    Write-Log "ffmpeg (disc copy) exit code: $rc"
+    if ($rc -ne 0 -or -not (Test-Path -LiteralPath "$Dest.part")) { return $false }
+    Move-Item -LiteralPath "$Dest.part" -Destination $Dest -Force
+    return $true
+}
+
+# ---------------------------------------------------------------------
+#  Free space and the Recycle Bin
+# ---------------------------------------------------------------------
+# Free bytes on the drive of a path, or $null when it can't be told (network paths).
+function Get-FreeBytes {
+    param([string]$Path)
+    try {
+        $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Path))
+        if (-not $root -or $root.StartsWith('\\')) { return $null }
+        if ($env:ENCODEMEDIA_TEST_FREE) { return [long]$env:ENCODEMEDIA_TEST_FREE }   # testing only
+        return [long]([System.IO.DriveInfo]::new($root)).AvailableFreeSpace
+    }
+    catch { return $null }
+}
+
+# Fails with a clear message when the drive of $Path has less than $Need bytes free. Unknown (network) drives pass.
+function Test-FreeSpace {
+    param([string]$Path, [long]$Need, [string]$What)
+    $free = Get-FreeBytes $Path
+    if ($null -eq $free -or $Need -le 0) { return $true }
+    $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Path))
+    Write-Log ("Free space on {0}: {1:0.0} GB, needed for {2}: about {3:0.0} GB" -f $root, ($free / 1GB), $What, ($Need / 1GB))
+    if ($free -ge $Need) { return $true }
+    Set-Step 'Checking free space'
+    Write-Info ("Not enough free space on {0} for {1}: about {2:0.0} GB is needed, {3:0.0} GB is free. Free up space or choose another output folder." -f $root, $What, ($Need / 1GB), ($free / 1GB))
+    return $false
+}
+
+function Get-FolderBytes {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return [long]0 }
+    return [long]((Get-ChildItem -LiteralPath $Path -File -Recurse -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum)
+}
+
+# $true when a file of this size can go to the Recycle Bin on its drive: a local fixed drive whose Recycle Bin isn't
+# switched off and is big enough (otherwise Windows would delete it permanently without asking).
+function Test-CanRecycle {
+    param([string]$Path, [long]$Bytes)
+    try {
+        $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Path))
+        if (-not $root -or $root.StartsWith('\\')) { return $false }
+        $di = [System.IO.DriveInfo]::new($root)
+        if ($di.DriveType -ne [System.IO.DriveType]::Fixed) { return $false }
+        $maxMB = [long]($di.TotalSize / 1MB * 0.05)        # the Windows default when nothing is set
+        $vol = Get-CimInstance Win32_Volume -Filter ("DriveLetter='{0}'" -f $root.Substring(0, 2)) -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($vol -and $vol.DeviceID -match '(\{[0-9A-Fa-f\-]+\})') {
+            $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$($Matches[1])"
+            $k = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+            if ($k) {
+                if ((Get-Prop $k 'NukeOnDelete') -eq 1) { return $false }
+                $mc = Get-Prop $k 'MaxCapacity'
+                if ($mc) { $maxMB = [long]$mc }
+            }
+        }
+        return ($Bytes -le $maxMB * 1MB)
+    }
+    catch { return $false }
+}
+
+$script:RecycleReady = $false
+function Initialize-Recycle {
+    if ($script:RecycleReady) { return }
+    Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class EmRecycle {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct SHFILEOPSTRUCT { public IntPtr hwnd; public uint wFunc; public string pFrom; public string pTo; public ushort fFlags;
+                            public bool fAnyOperationsAborted; public IntPtr hNameMappings; public string lpszProgressTitle; }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHFileOperation(ref SHFILEOPSTRUCT op);
+    public static int Recycle(string path) {
+        SHFILEOPSTRUCT op = new SHFILEOPSTRUCT();
+        op.wFunc = 3;                                  // FO_DELETE
+        op.pFrom = path + "\0\0";
+        op.fFlags = 0x40 | 0x10 | 0x04 | 0x400;        // ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI
+        return SHFileOperation(ref op);
+    }
+}
+"@
+    $script:RecycleReady = $true
+}
+
+# Removes the source: to the Recycle Bin with -RecycleSource (checked beforehand with Test-CanRecycle), else permanently.
+function Remove-Source {
+    param([string]$Path)
+    if ($RecycleSource) {
+        Initialize-Recycle
+        $rc = [EmRecycle]::Recycle($Path)
+        if ($rc -ne 0 -or (Test-Path -LiteralPath $Path)) { throw "Could not move the source to the Recycle Bin (error $rc): $Path" }
+        return 'moved to the Recycle Bin'
+    }
+    Remove-Item -LiteralPath $Path -Force
+    return 'deleted'
 }
 
 # ---------------------------------------------------------------------
@@ -686,6 +1090,20 @@ function Get-EncodeAttempts {
             # an 8-bit fallback would break HDR, so only SDR sources get one
             $enc8 = @('-c:v', 'hevc_qsv', '-profile:v', 'main', '-preset', $QsvPreset) + $rate
             $list += @{ Label = 'Encoding video (Intel QSV, 8-bit fallback)'; Pre = $pre; Vf = $Plan.QsvVf8; Enc = $enc8; Tags = @() }
+        }
+    }
+    elseif ($script:ActiveEncoder -eq 'cpu') {
+        # x265 on the CPU: constant quality (CRF), or the average bitrate; software decoding and filters
+        $x265 = @('-c:v', 'libx265', '-preset', $X265Preset, '-profile:v', 'main10', '-pix_fmt', 'yuv420p10le')
+        $xp = 'log-level=error'
+        if ($Info.IsHdr) { $xp += ':hdr10-opt=1:repeat-headers=1' }
+        $rate = @('-crf', $q)
+        if ($kb -gt 0) { $rate = $abr }
+        $pfx = ''
+        if ($Mode -eq 'dv') { $pfx = '4/7 ' }
+        $list += @{ Label = "${pfx}Encoding video (CPU x265, 10-bit)"; Pre = @(); Vf = $Plan.NvVfSw; Enc = $x265 + $rate + @('-x265-params', $xp); Tags = $Tags }
+        if ($Mode -eq 'dv') {
+            $list += @{ Label = '4/7 Encoding video (CPU x265, retry without colour tags)'; Pre = @(); Vf = $Plan.NvVfSw; Enc = $x265 + $rate + @('-x265-params', $xp); Tags = @() }
         }
     }
     else {
@@ -1250,11 +1668,20 @@ function Add-SummaryRow {
 #  Encode one file. Returns $true / $false.
 # ---------------------------------------------------------------------
 function Invoke-EncodeFile {
-    param([System.IO.FileInfo]$File, [hashtable]$Ctx)
+    param([System.IO.FileSystemInfo]$File, [hashtable]$Ctx)
 
-    $inFile  = $File.FullName
+    $inFile  = $File.FullName       # what is encoded (for a Blu-ray / DVD: its copy in the job folder, set below)
+    $srcPath = $File.FullName       # the source as given: a file, a disc folder or an .iso
+    $isDisc  = Test-DiscSource $srcPath
+    $isDiscFolder = $isDisc -and (Test-Path -LiteralPath $srcPath -PathType Container)
     $base    = $File.BaseName
+    if ($isDisc) { $base = Get-DiscName $srcPath }
+    $qKey = $srcPath.ToLowerInvariant()
+    # replace the original: the result goes where the source is (after it has been verified), the source is deleted
+    $replace = [bool]$ReplaceSource -or $script:FileReplace.ContainsKey($qKey)
+    if ($replace -and $isDiscFolder) { $replace = $false; $noReplaceDisc = $true } else { $noReplaceDisc = $false }
     $outFile = Join-Path $OutputDir ($base + '.mkv')
+    if ($replace) { $outFile = Join-Path (Split-Path -Parent $srcPath) ($base + '.mkv') }
     $jobDir  = Join-Path $WorkDir $base
     # the file is built in the temp folder and only moved into the output folder when it is complete,
     # so a cancelled or failed encode never leaves a half-written .mkv where Plex can see it
@@ -1263,37 +1690,61 @@ function Invoke-EncodeFile {
 
     [System.IO.File]::AppendAllText($script:LogFile, [Environment]::NewLine, $script:Utf8NoBom)
     Write-Log '================ START ================'
-    Write-Log "Input: $inFile"
+    Write-Log "Input: $srcPath"
     Write-Log "Output: $outFile"
     # quality for this file: its own preset from the file list, else the run's default
     $qSpec = $script:DefaultQualitySpec
-    $qKey = $inFile.ToLowerInvariant()
     if ($script:FileQuality.ContainsKey($qKey) -and $script:FileQuality[$qKey]) { $qSpec = $script:FileQuality[$qKey] }
     Use-Quality $qSpec
-    Write-Log ("Settings: encoder {0}, quality {1} ({2}), preset {3}, max size {4}x{5}, HDR10+ {6}, strip tags {7}, delete source {8}, remove chapters {9}, remove cover/attachments {10}" -f `
-        $script:ActiveEncoder.ToUpper(), $script:QualityName, $script:EncodeQuality, $script:ActivePreset, $MaxWidth, $MaxHeight, $EnableHdr10Plus, $script:StripTags, $DeleteSourceWhenDone, $script:RemoveChapters, $script:RemoveCover)
+    # maximum size for this file: its own from the file list, else the run's -Resolution
+    $res = $Resolution
+    if ($script:FileRes.ContainsKey($qKey)) { $res = $script:FileRes[$qKey] }
+    if ($res -eq '720p') { $script:MaxWidth = 1280; $script:MaxHeight = 720 } else { $script:MaxWidth = 1920; $script:MaxHeight = 1080 }
+    # delete the source after a verified encode: this file's own choice from the file list, else the run's
+    $script:DeleteSourceWhenDone = $script:RunDelete
+    if ($script:FileDelete.ContainsKey($qKey)) { $script:DeleteSourceWhenDone = $script:FileDelete[$qKey] }
+    if ($replace) { $script:DeleteSourceWhenDone = $true }
+    if ($isDiscFolder -and $DeleteSourceWhenDone) {
+        $script:DeleteSourceWhenDone = $false
+        Write-Info 'This is a disc folder: it is never deleted or replaced. The result is saved in the output folder.'
+        $Ctx.Notes += 'Disc folder kept; '
+    }
+    elseif ($noReplaceDisc) { Write-Info 'This is a disc folder: it is never replaced. The result is saved in the output folder.' }
+    # Recycle Bin: only where Windows really keeps the file (else it would be deleted permanently without asking)
+    if ($RecycleSource -and $DeleteSourceWhenDone -and -not (Test-CanRecycle $srcPath ([long]$File.Length))) {
+        $script:DeleteSourceWhenDone = $false
+        $msg = 'The Recycle Bin is not available for this file (a network or removable drive, the Recycle Bin is switched off, or it is too small for the file), so the source is kept'
+        if ($replace) {
+            $replace = $false
+            $outFile = Join-Path $OutputDir ($base + '.mkv')
+            $msg += ' and not replaced; the result is saved in the output folder'
+        }
+        Write-Info ($msg + '.')
+        $Ctx.Notes += 'Recycle Bin not available, source kept; '
+    }
+    Write-Log ("Settings: encoder {0}, quality {1} ({2}), preset {3}, max size {4}x{5}, HDR10+ {6}, strip tags {7}, delete source {8}, replace original {9}, remove chapters {10}, remove cover/attachments {11}" -f `
+        $script:ActiveEncoder.ToUpper(), $script:QualityName, $script:EncodeQuality, $script:ActivePreset, $MaxWidth, $MaxHeight, $EnableHdr10Plus, $script:StripTags, $DeleteSourceWhenDone, $replace, $script:RemoveChapters, $script:RemoveCover)
     Write-Log "Remove track names: $($script:RemoveTrackNames)"
-    Write-Host "Input:  $inFile"
+    Write-Host "Input:  $srcPath"
     Write-Host "Output: $outFile"
     Write-Host "Log:    $($script:LogFile)"
 
     $Ctx.Quality = "$($script:QualityName) ($($script:EncodeQuality))"
     $Ctx.Preset  = $script:ActivePreset
     $Ctx.Encoder = $script:ActiveEncoder.ToUpper()
-    $srcBytes = $File.Length
-    $Ctx.SourceMB = [math]::Round($srcBytes / 1MB, 1)
-    Write-Log "Source size: $($Ctx.SourceMB) MB"
+    $srcBytes = 0
+    if (-not $isDisc) { $srcBytes = $File.Length }
 
-    # ----- never overwrite anything: not the source itself, and not an output that already exists -----
+    # ----- never overwrite anything: not the source itself (unless replacing it), and not another existing file -----
     $sameAsSource = $false
-    try { $sameAsSource = ([System.IO.Path]::GetFullPath($outFile) -ieq [System.IO.Path]::GetFullPath($inFile)) } catch { }
-    if ($sameAsSource) {
+    try { $sameAsSource = ([System.IO.Path]::GetFullPath($outFile) -ieq [System.IO.Path]::GetFullPath($srcPath)) } catch { }
+    if ($sameAsSource -and -not $replace) {
         Write-Info 'Skipped: the output file would overwrite the source file. Choose a different output folder.'
         $Ctx.Skipped = $true
         $Ctx.Notes += 'Output path equals the source; '
         return $true
     }
-    if (Test-Path -LiteralPath $outFile) {
+    if (-not $sameAsSource -and (Test-Path -LiteralPath $outFile)) {
         Write-Info 'Skipped: an output file with this name already exists. Delete or rename it to encode this file again.'
         $Ctx.Skipped = $true
         $Ctx.Notes += 'Output already exists; '
@@ -1301,6 +1752,35 @@ function Invoke-EncodeFile {
     }
 
     New-Item -ItemType Directory -Path $jobDir -Force | Out-Null
+
+    # ----- Blu-ray / DVD: copy the main title into the job folder first (kept there if a later step fails, for a re-run) -----
+    if ($isDisc) {
+        Set-Step 'Copying the title from the disc'
+        $disc = $null
+        $wantTitle = 0
+        if ($script:FileTitle.ContainsKey($qKey)) { $wantTitle = $script:FileTitle[$qKey] }
+        try {
+            $disc = Open-DiscSource $srcPath $wantTitle
+            $srcBytes = $disc.Bytes
+            $which = $(if ($disc.Number -eq $disc.MainNumber) { 'main title' } else { "title $($disc.Number)" })
+            Write-Info "$($disc.Kind) source, $which`: $($disc.Title) ($(Format-Size ([math]::Round($disc.Bytes / 1MB, 1))))"
+            $discCopy = Join-Path $jobDir ('{0}.title{1}.disc.mkv' -f $base, $disc.Number)
+            if (Test-Path -LiteralPath $discCopy) { Write-Info 'Using the disc copy from an earlier attempt.' }
+            elseif (-not (Test-FreeSpace $jobDir ([long]($disc.Bytes * 1.02) + 1GB) 'the copy of the disc title')) { return $false }
+            elseif (-not (Copy-DiscTitle $disc $discCopy)) {
+                Write-Info 'Copying the title from the disc failed. Copy-protected (encrypted) discs cannot be read: use a decrypted backup.'
+                return $false
+            }
+        }
+        catch {
+            Write-Info "Could not open the disc: $($_.Exception.Message)"
+            return $false
+        }
+        finally { Close-DiscSource $disc }
+        $inFile = $discCopy
+    }
+    $Ctx.SourceMB = [math]::Round($srcBytes / 1MB, 1)
+    Write-Log "Source size: $($Ctx.SourceMB) MB"
 
     # ----- probe -----
     Set-Step 'Reading the source'
@@ -1316,12 +1796,28 @@ function Invoke-EncodeFile {
     $Ctx.SourceSeconds = $(if ($info.Duration) { [math]::Round($info.Duration) } else { '' })
     if ($info.Duration -and $info.Duration -gt 0) { $Ctx.SourceKbps = [math]::Round($srcBytes * 8 / $info.Duration / 1000) }
 
+    # ----- enough free space? (estimated from the preset's top bitrate; the job folder holds the video, the audio
+    # and the finished file at the same time) -----
+    $encBytes = [long](Get-Item -LiteralPath $inFile).Length
+    $estOut = $encBytes
+    if ($info.Duration -and $info.Duration -gt 0) {
+        $vMbps = 12.0
+        if ($script:TargetKbps -gt 0) { $vMbps = $script:TargetKbps / 1000.0 } elseif ($script:RateRange) { $vMbps = [double]$script:RateRange[1] }
+        $estOut = [long][math]::Min([double]$encBytes, $vMbps * 1000000 / 8 * $info.Duration + 0.15 * $encBytes)
+    }
+    $already = (Get-FolderBytes $jobDir) - $(if ($isDisc) { $encBytes } else { 0 })
+    if (-not (Test-FreeSpace $jobDir ([long](2 * $estOut + 1GB - [math]::Max(0, $already))) 'the temp files')) { return $false }
+    if ($replace) {
+        $dstRoot = [System.IO.Path]::GetPathRoot($outFile); $wrkRoot = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($jobDir))
+        if ($dstRoot -ine $wrkRoot -and -not (Test-FreeSpace $outFile ([long]($estOut + 512MB)) 'the new file next to the original')) { return $false }
+    }
+
     $yn = @{ $true = 'Yes'; $false = 'No' }
     Write-Info ("Source: codec {0}, {1}x{2}, {3} fps, interlaced {4}, Dolby Vision {5}, DV profile {6}, PQ HDR {7}" -f `
         $info.Codec, $info.Width, $info.Height, $info.Fps, $yn[[bool]$info.Interlaced], $yn[[bool]$info.HasDv], $info.DvProfile, $yn[[bool]$info.IsHdr])
 
     $spec = $AudioTracks
-    $key = $inFile.ToLowerInvariant()
+    $key = $qKey   # per-file choices are keyed by the path in the file list (for a disc: the disc, not its copy)
     if ($script:FileAudio.ContainsKey($key) -and $script:FileAudio[$key]) { $spec = $script:FileAudio[$key] }
     $convSpec = ''
     if ($script:FileConv.ContainsKey($key) -and $script:FileConv[$key]) { $convSpec = $script:FileConv[$key] }
@@ -1353,7 +1849,7 @@ function Invoke-EncodeFile {
 
     # ----- quality number for the preset's bitrate range -----
     $isDv = ($info.Codec -eq 'hevc' -and $info.HasDv)
-    $canEncode = ($isDv -or $script:ActiveEncoder -eq 'nvenc' -or $DecoderMap.ContainsKey($info.Codec))
+    $canEncode = ($isDv -or $script:ActiveEncoder -ne 'qsv' -or $DecoderMap.ContainsKey($info.Codec))
     $resuming = ($isDv -and (Test-Path -LiteralPath (Join-Path $jobDir 'final.hevc')))
     $script:PredictedMbps = $null
     if ($script:RateRange -and $canEncode -and -not $resuming) {
@@ -1375,7 +1871,7 @@ function Invoke-EncodeFile {
     if ($isDv) {
         $ok = Invoke-DvPipeline -InFile $inFile -OutFile $partFile -JobDir $jobDir -Info $info -Plan $plan -Ctx $Ctx
     }
-    elseif ($script:ActiveEncoder -eq 'nvenc' -or $DecoderMap.ContainsKey($info.Codec)) {
+    elseif ($script:ActiveEncoder -ne 'qsv' -or $DecoderMap.ContainsKey($info.Codec)) {
         $ok = Invoke-PlainEncode -InFile $inFile -OutFile $partFile -Info $info -Plan $plan -Ctx $Ctx
     }
     else {
@@ -1422,14 +1918,92 @@ function Invoke-EncodeFile {
         }
     }
 
-    # ----- finish: move the completed file into the output folder (same drive, so this is instant) -----
-    Set-Step 'Moving to the output folder'
-    if (Test-Path -LiteralPath $outFile) {
-        Write-Info "An output file with this name appeared while encoding, so the result was left in $partFile"
-        return $false
+    # ----- verify (before the job folder, which may hold a disc copy, is removed): video track length within 2 s -----
+    $verified = $false
+    $wantDelete = $DeleteSourceWhenDone -and -not $keepSource
+    if ($wantDelete) {
+        # compare the length of the VIDEO track only: the whole-file duration can differ because an audio track
+        # runs longer than the picture (seen on some MP4 sources), which used to block deletion of good encodes
+        Set-Step 'Verifying the result'
+        $srcVid = Get-VideoLengthSeconds $inFile $info.Duration
+        $outVid = Get-VideoLengthSeconds $partFile $info.Duration
+        if ($srcVid -and $outVid) {
+            $diff = [math]::Abs($srcVid - $outVid)
+            Write-Log ("Video length: source {0:0.00} s, output {1:0.00} s, difference {2:0.00} s" -f $srcVid, $outVid, $diff)
+            if ($diff -le 2) { $verified = $true }
+        }
+        else {
+            Write-Log 'Video length could not be measured for one of the files.'
+        }
     }
-    Move-Item -LiteralPath $partFile -Destination $outFile
-    Write-Info "Encode complete: $outFile"
+    if ($replace -and -not $verified) {
+        # never touch the original without a verified result: save it in the output folder instead
+        $outFile = Join-Path $OutputDir ($base + '.mkv')
+        $clash = $false
+        try { $clash = ([System.IO.Path]::GetFullPath($outFile) -ieq [System.IO.Path]::GetFullPath($srcPath)) } catch { }
+        if ($clash -or (Test-Path -LiteralPath $outFile)) {
+            Write-Info "WARNING: Could not verify the result, so the original was not replaced. The result was left in $partFile"
+            $Ctx.Notes += 'Output not verified, original kept, result left in the temp folder; '
+            $Ctx.SourceDeleted = 'No'
+            return $true
+        }
+        Write-Info 'WARNING: Could not verify the result, so the original was not replaced. The result is saved in the output folder.'
+        $Ctx.Notes += 'Output not verified, original kept; '
+        $replace = $false
+        $wantDelete = $false
+        $sameAsSource = $false
+    }
+
+    # ----- finish: move the completed file into place (same drive as the temp folder: instant; else a copy) -----
+    $Ctx.SourceDeleted = $(if ($DeleteSourceWhenDone) { 'No' } else { 'Not requested' })
+    if ($replace -and $sameAsSource) {
+        # same name as the original (an .mkv): copy next to it under a temporary name, then swap
+        Set-Step 'Replacing the original file'
+        $newFile = $outFile + '.encodemedia-new'
+        if (Test-Path -LiteralPath $newFile) { Remove-Item -LiteralPath $newFile -Force }
+        Move-Item -LiteralPath $partFile -Destination $newFile
+        try { $how = Remove-Source $srcPath }
+        catch {
+            # the original couldn't be removed: it stays, and the new file goes to the output folder (or stays next to it)
+            Write-Info "WARNING: $($_.Exception.Message). The original was kept."
+            $alt = Join-Path $OutputDir ($base + '.mkv')
+            if (-not (Test-Path -LiteralPath $alt)) { Move-Item -LiteralPath $newFile -Destination $alt; Write-Info "The result was saved in the output folder: $alt" }
+            else { Write-Info "The result was left in $newFile" }
+            $Ctx.Notes += 'Original could not be removed, kept; '
+            return $true
+        }
+        Rename-Item -LiteralPath $newFile -NewName ([System.IO.Path]::GetFileName($outFile))
+        Write-Log "Original $how."
+        $Ctx.SourceDeleted = 'Yes'
+        $Ctx.Replaced = $true
+        $Ctx.Notes += 'Original replaced; '
+        Write-Info "Original replaced: $outFile"
+    }
+    else {
+        Set-Step $(if ($replace) { 'Moving next to the original' } else { 'Moving to the output folder' })
+        if (Test-Path -LiteralPath $outFile) {
+            Write-Info "An output file with this name appeared while encoding, so the result was left in $partFile"
+            return $false
+        }
+        Move-Item -LiteralPath $partFile -Destination $outFile
+        Write-Info "Encode complete: $outFile"
+        if ($wantDelete) {
+            if ($verified) {
+                $how = $null
+                try { $how = Remove-Source $srcPath }
+                catch { Write-Info "WARNING: $($_.Exception.Message). The source was kept."; $Ctx.Notes += 'Source could not be removed, kept; ' }
+                if ($how) {
+                    if ($replace) { Write-Info "Original file replaced (the source was $how)." } else { Write-Info "Source file $how." }
+                    $Ctx.SourceDeleted = $(if ($RecycleSource) { 'Recycle Bin' } else { 'Yes' })
+                    if ($replace) { $Ctx.Replaced = $true; $Ctx.Notes += 'Original replaced; ' }
+                }
+            }
+            else {
+                Write-Info 'WARNING: Could not verify the output, so the source file was kept.'
+                $Ctx.Notes += 'Output not verified, source kept; '
+            }
+        }
+    }
 
     # the job folder is no longer needed (never reached on failure, so a re-run can resume)
     $full = [System.IO.Path]::GetFullPath($jobDir)
@@ -1455,45 +2029,12 @@ function Invoke-EncodeFile {
         Write-Log "Output duration: $($Ctx.OutputSeconds) seconds"
     }
     if ($info.Duration) { Write-Log "Source duration: $($Ctx.SourceSeconds) seconds" }
-
-    # ----- verify, then optionally delete the source -----
-    $Ctx.SourceDeleted = 'No'
-    if (-not $DeleteSourceWhenDone) {
-        $Ctx.SourceDeleted = 'Not requested'
-    }
-    elseif ($keepSource) {
-        $Ctx.SourceDeleted = 'No'
-    }
-    else {
-        # compare the length of the VIDEO track only: the whole-file duration can differ because an audio track
-        # runs longer than the picture (seen on some MP4 sources), which used to block deletion of good encodes
-        $verified = $false
-        $srcVid = Get-VideoLengthSeconds $inFile $info.Duration
-        $outVid = Get-VideoLengthSeconds $outFile $outDur
-        if ((Test-Path -LiteralPath $outFile) -and $srcVid -and $outVid) {
-            $diff = [math]::Abs($srcVid - $outVid)
-            Write-Log ("Video length: source {0:0.00} s, output {1:0.00} s, difference {2:0.00} s" -f $srcVid, $outVid, $diff)
-            if ($diff -le 2) { $verified = $true }
-        }
-        else {
-            Write-Log 'Video length could not be measured for one of the files.'
-        }
-        if ($verified) {
-            Remove-Item -LiteralPath $inFile -Force
-            Write-Info 'Source file deleted.'
-            $Ctx.SourceDeleted = 'Yes'
-        }
-        else {
-            Write-Info 'WARNING: Could not verify the output, so the source file was kept.'
-            $Ctx.Notes += 'Output not verified, source kept; '
-        }
-    }
     return $true
 }
 
 # One file: timing, error handling, log result and CSV row. Returns $true / $false.
 function Invoke-FileJob {
-    param([System.IO.FileInfo]$File)
+    param([System.IO.FileSystemInfo]$File)
 
     $ctx = @{
         Started = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); File = $File.Name; Result = 'Failed'; FailedStep = ''
@@ -1534,7 +2075,9 @@ function Invoke-FileJob {
             if ([double]$ctx.ReductionPct -lt 0) { $chg = '+' + (-[double]$ctx.ReductionPct) + '%' }
             $sum = ('{0} -> {1} ({2}), {3}' -f (Format-Size $ctx.SourceMB), (Format-Size $ctx.OutputMB), $chg, $ctx.Elapsed)
         }
-        if ($ctx.SourceDeleted -eq 'Yes') { $sum += ', source deleted' }
+        if ($ctx.Replaced) { $sum += ', original replaced' }
+        elseif ($ctx.SourceDeleted -eq 'Yes') { $sum += ', source deleted' }
+        elseif ($ctx.SourceDeleted -eq 'Recycle Bin') { $sum += ', source in the Recycle Bin' }
         Send-Gui ("RESULT|ok|{0}|{1}" -f $File.FullName, $sum)
     }
     else {
@@ -1543,7 +2086,7 @@ function Invoke-FileJob {
         Write-Log "RESULT: FAILED during step: $($script:Step)"
         Send-Gui ("RESULT|failed|{0}|failed during: {1}" -f $File.FullName, $script:Step)
         # keep the job folder only if it holds something worth resuming from
-        $jd = Join-Path $WorkDir $File.BaseName
+        $jd = Join-Path $WorkDir (Get-JobBase $File)
         if ((Test-Path -LiteralPath $jd) -and -not (Get-ChildItem -LiteralPath $jd -Force | Select-Object -First 1)) {
             Remove-Item -LiteralPath $jd -Force -ErrorAction SilentlyContinue
         }
@@ -1652,19 +2195,31 @@ function Get-GpuNames {
     }
 }
 
-# A tiny real 10-bit HEVC encode with the given encoder ('nvenc' or 'qsv'). True if it ran.
+# A tiny real 10-bit HEVC encode with the given encoder ('nvenc', 'qsv' or 'cpu'). True if it ran.
 function Test-EncoderWorks {
     param([string]$Name, [string]$FfmpegPath)
     $ErrorActionPreference = 'Continue'
+    if ($Name -eq 'cpu') {
+        & $FfmpegPath -hide_banner -loglevel error -f lavfi -i 'nullsrc=s=640x360:d=0.2' -pix_fmt yuv420p10le -c:v libx265 -preset ultrafast -x265-params log-level=error -f null - 2>&1 | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    }
     $codec = 'hevc_qsv'
     if ($Name -eq 'nvenc') { $codec = 'hevc_nvenc' }
     & $FfmpegPath -hide_banner -loglevel error -f lavfi -i 'nullsrc=s=1280x720:d=0.2' -vf 'format=p010le' -c:v $codec -profile:v main10 -f null - 2>&1 | Out-Null
     return ($LASTEXITCODE -eq 0)
 }
 
-# Picks the encoder: NVIDIA NVENC when an NVIDIA GPU is present and works, otherwise Intel Quick Sync. No other choice.
+# Picks the encoder. -Encoder NVENC / QSV / CPU: that one (an error if it doesn't work). Auto: NVIDIA NVENC when an
+# NVIDIA GPU is present and works, else Intel Quick Sync, else the CPU (x265, much slower).
 function Resolve-Encoder {
     if (-not (Test-Path -LiteralPath $FFmpeg)) { Stop-WithError "ffmpeg was not found: $FFmpeg" }
+    if ($Encoder -ne 'Auto') {
+        $want = $Encoder.ToLower()
+        $names = @{ nvenc = 'NVIDIA NVENC'; qsv = 'Intel Quick Sync'; cpu = 'the CPU encoder (x265)' }
+        Write-Host "Encoder chosen: $($names[$want])"
+        if (Test-EncoderWorks $want $FFmpeg) { return $want }
+        Stop-WithError "$($names[$want]) could not be started on this PC. Choose Auto or another encoder (check the graphics driver for NVIDIA / Intel)."
+    }
     $gpus = @(Get-GpuNames)
     if ($gpus.Count -gt 0) { Write-Host ('Video adapters: ' + ($gpus -join '; ')) }
     else                   { Write-Host 'Video adapters: could not be listed.' }
@@ -1681,10 +2236,12 @@ function Resolve-Encoder {
         Write-Host 'No NVIDIA GPU found, using Intel Quick Sync.'
     }
     if (Test-EncoderWorks 'qsv' $FFmpeg) { return 'qsv' }
-    Stop-WithError 'Neither NVIDIA NVENC nor Intel Quick Sync could be started. Check the graphics drivers.'
+    Write-Host 'WARNING: neither NVIDIA NVENC nor Intel Quick Sync could be started, so the CPU (x265) is used. This is much slower.' -ForegroundColor Yellow
+    if (Test-EncoderWorks 'cpu' $FFmpeg) { return 'cpu' }
+    Stop-WithError 'No encoder could be started (NVIDIA NVENC, Intel Quick Sync or the CPU). Check the graphics drivers.'
 }
 
-# Sets $script:EncodeQuality / QualityName from a preset name (Low, Medium, High, VeryHigh / "Very High", Extreme) or a plain number.
+# Sets $script:EncodeQuality / QualityName from a preset name (Low, Medium, High, VeryHigh / "Very High") or a plain number.
 function Use-Quality {
     param([string]$Spec)
     $s = ([string]$Spec).Trim() -replace '\s', ''
@@ -1757,6 +2314,7 @@ function Get-SelectedFiles {
             $parts = $line.Split([char]9)
             $t = $parts[0].Trim().Trim('"')
             if (-not $t) { continue }
+            try { $dr = Get-DiscRoot ([System.IO.Path]::GetFullPath($t)); if ($dr) { $t = $dr } } catch { }   # BDMV / VIDEO_TS: the disc folder
             $paths.Add($t)
             if ($parts.Count -gt 1 -and $parts[1].Trim()) {
                 try { $script:FileAudio[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = $parts[1].Trim() } catch { }
@@ -1770,19 +2328,33 @@ function Get-SelectedFiles {
             if ($parts.Count -gt 4 -and $parts[4].Trim()) {
                 try { $script:FileQuality[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = $parts[4].Trim() } catch { }
             }
+            if ($parts.Count -gt 5 -and $parts[5].Trim() -in @('1080p', '720p')) {
+                try { $script:FileRes[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = $parts[5].Trim() } catch { }
+            }
+            if ($parts.Count -gt 6 -and $parts[6].Trim() -in @('delete', 'keep')) {
+                try { $script:FileDelete[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = ($parts[6].Trim() -eq 'delete') } catch { }
+            }
+            if ($parts.Count -gt 7 -and $parts[7].Trim() -eq 'replace') {
+                try { $script:FileReplace[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = $true } catch { }
+            }
+            if ($parts.Count -gt 8 -and $parts[8].Trim() -match '^\d+$') {
+                try { $script:FileTitle[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = [int]$parts[8].Trim() } catch { }
+            }
         }
     }
     $seen = @{}
-    $found = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+    $found = New-Object System.Collections.Generic.List[System.IO.FileSystemInfo]
     $missing = 0
     foreach ($p in $paths) {
         $full = $null
         try { $full = [System.IO.Path]::GetFullPath($p) } catch { }
-        if (-not $full -or -not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        # a file, or a Blu-ray / DVD folder
+        if (-not $full -or -not ((Test-Path -LiteralPath $full -PathType Leaf) -or (Get-DiscRoot $full))) {
             Write-Host "Not found, skipped: $p" -ForegroundColor Yellow
             $missing++
             continue
         }
+        if (Test-Path -LiteralPath $full -PathType Container) { $full = Get-DiscRoot $full }   # BDMV / VIDEO_TS picked: the disc folder
         $key = $full.ToLowerInvariant()
         if ($seen.ContainsKey($key)) { continue }
         $seen[$key] = $true
@@ -1815,6 +2387,7 @@ function Invoke-Main {
     $script:OutputDir = $target
     $script:WorkDir   = Join-Path $target $TempFolderName
     if ($KeepSource) { $script:DeleteSourceWhenDone = $false }
+    $script:RunDelete = $script:DeleteSourceWhenDone   # the run's choice; a FileList line can override it per file
     if ($KeepTags) { $script:StripTags = $false }
     Test-Setup
 
@@ -1833,12 +2406,17 @@ function Invoke-Main {
     if ($AudioMode -eq 'Eac3') { Write-Host 'Audio: tracks are converted to E-AC-3 (max 5.1) unless already E-AC-3.' }
     else                       { Write-Host 'Audio: passthrough (no conversion).' }
     if ($AudioTracks)          { Write-Host "Audio tracks kept: $AudioTracks" }
-    if ($DeleteSourceWhenDone) { Write-Host 'Source files will be deleted after each verified encode.' -ForegroundColor Yellow }
+    if ($DeleteSourceWhenDone -and $RecycleSource) { Write-Host 'Source files will go to the Recycle Bin after each verified encode.' -ForegroundColor Yellow }
+    elseif ($DeleteSourceWhenDone) { Write-Host 'Source files will be deleted after each verified encode.' -ForegroundColor Yellow }
     else                       { Write-Host 'Source files will be kept.' }
 
     if ($script:ActiveEncoder -eq 'nvenc') {
         $script:ActivePreset = $NvencPreset
         Write-Host 'Encoder: NVIDIA NVENC (hevc_nvenc), 10-bit, preset p7 (slowest)' -ForegroundColor Green
+    }
+    elseif ($script:ActiveEncoder -eq 'cpu') {
+        $script:ActivePreset = $X265Preset
+        Write-Host "Encoder: CPU (libx265), 10-bit, preset $X265Preset" -ForegroundColor Green
     }
     else {
         $script:ActivePreset = $QsvPreset
@@ -1880,7 +2458,7 @@ function Invoke-Main {
         Write-Host ('=' * 60)
         Write-Host "Processing $idx of $($files.Count): $($f.Name)"
         Write-Host ('=' * 60)
-        Send-Gui ("FILE|{0}|{1}|{2}|{3}" -f $idx, $files.Count, $f.FullName, (Join-Path $WorkDir $f.BaseName))
+        Send-Gui ("FILE|{0}|{1}|{2}|{3}" -f $idx, $files.Count, $f.FullName, (Join-Path $WorkDir (Get-JobBase $f)))
         $res = [string](@(Invoke-FileJob -File $f) | Select-Object -Last 1)
         if ($res -eq 'ok')           { $done++ }
         elseif ($res -eq 'skipped')  { $skipped++; Write-Host "Skipped: $($f.Name)" -ForegroundColor Yellow }

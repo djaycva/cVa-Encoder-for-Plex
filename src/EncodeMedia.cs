@@ -11,9 +11,11 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -23,8 +25,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("cVa Encoder for Plex")]
 [assembly: AssemblyCompany("cVa Encoder for Plex")]
 [assembly: AssemblyCopyright("Copyright (c) 2026")]
-[assembly: AssemblyVersion("2.5.0.0")]
-[assembly: AssemblyFileVersion("2.5.0.0")]
+[assembly: AssemblyVersion("2.6.0.0")]
+[assembly: AssemblyFileVersion("2.6.0.0")]
 
 namespace EncodeMediaGui
 {
@@ -62,16 +64,29 @@ namespace EncodeMediaGui
     {
         private const string ScriptName = "Encode-Media.ps1";
         private static readonly string[] VideoExtensions =
-            { ".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".m2ts", ".wmv", ".webm" };
+            { ".mkv", ".mp4", ".mov", ".m4v", ".avi", ".ts", ".m2ts", ".wmv", ".webm", ".iso" };
         // quality presets: the name handed to Encode-Media.ps1 and the text shown in the list (same order as the dropdown)
-        private static readonly string[] QualityKeys = { "Low", "Medium", "High", "VeryHigh", "Extreme" };
-        private static readonly string[] QualityShort = { "Low 2-3", "Medium 3-5", "High 5-8", "Very High 8-10", "Extreme 10-15" };
+        private static readonly string[] QualityKeys = { "Low", "Medium", "High", "VeryHigh" };
+        private static readonly string[] QualityShort = { "Low 2-3", "Medium 3-5", "High 5-8", "Very High 8-10" };
         private static readonly string[] ResolutionKeys = { "1080p", "720p" };
         // file list columns
         private const int ColQuality = 2, ColAudio = 3, ColSubs = 4, ColStatus = 5, ColFolder = 6;
         private readonly Dictionary<string, int> fileQuality = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, int> fileRes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);   // index into ResolutionKeys
+        private FlatBtn btnAllAudio, btnAllSubs;
+        private readonly HashSet<string> fileDelete = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // queued during a run with "Delete the source files" on
+        private readonly HashSet<string> fileReplace = new HashSet<string>(StringComparer.OrdinalIgnoreCase);  // queued during a run with "Replace the original files" on
+        private readonly Dictionary<string, int> fileTitle = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);   // Blu-ray / DVD: chosen title (0 = main)
+        private FlatBtn btnTitle, btnUpdate;
+        private ChoiceList cmbWhenDone, cmbEncoder;
+        // the encoder handed to Encode-Media.ps1 (-Encoder), in the order of the selector
+        private static readonly string[] EncoderKeys = { "Auto", "NVENC", "QSV", "CPU" };
+        private static readonly string[] EncoderNames = { "Auto", "NVIDIA", "Intel", "CPU" };
+        private int defEncoder;
+        private Label delHint;
+        private string updateUrl;
         private int defaultQuality = 2;     // High
-        private const int AvgBitrate = 5;   // the "Average bitrate" item after the presets
+        private const int AvgBitrate = 4;   // the "Average bitrate" item after the presets
         private int bitrateKbps = 9000;
         private readonly Dictionary<string, int> fileKbps = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private FieldBox kbpsBox;
@@ -92,6 +107,8 @@ namespace EncodeMediaGui
         private bool loadingSettings;
         private ChoiceList cmbQuality;
         private ToggleSwitch chkDelete;
+        private ToggleSwitch chkReplace;
+        private bool deleteByReplace;   // Delete was switched on by Replace (and goes off with it)
         private ToggleSwitch chkTags, chkChapters, chkCover, chkNames;
         private ListView lvAudio, lvSubs;
         private Label lblTracks, lblAudio, lblSubs;
@@ -145,6 +162,7 @@ namespace EncodeMediaGui
             LoadSettings();
             ApplyTheme(chkDark.Checked);
             Load += delegate { ApplyNativeTheme(); };   // title bar, scroll bars and list headers need window handles
+            Shown += delegate { if (defUpdateCheck) CheckForUpdates(false); };
             UpdateTotals();
 
             string script = ScriptPath();
@@ -252,7 +270,7 @@ namespace EncodeMediaGui
             title.Font = new Font(UiFontSemibold, 12f);
             title.Margin = new Padding(0);
             Label sub = new Label();
-            sub.Text = "Version " + Program.VersionText() + "  ·  HEVC 10-bit  ·  NVIDIA, else Intel Quick Sync";
+            sub.Text = "Version " + Program.VersionText() + "  ·  HEVC 10-bit  ·  NVIDIA, Intel Quick Sync or CPU";
             sub.AutoSize = true;
             sub.Tag = "muted";
             sub.Margin = new Padding(S(1), S(1), 0, 0);
@@ -268,12 +286,21 @@ namespace EncodeMediaGui
             btnOpen = IconBtn(Glyph.Folder, "Open the output folder");
             btnLogs = IconBtn(Glyph.Document, "Open the log folder");
             btnTheme = IconBtn(Glyph.Moon, "Switch between dark and light");
+            FlatBtn btnSettings = IconBtn(Glyph.Settings, "Settings: the defaults used when the app starts and when you add movies");
             btnOpen.Click += delegate { OpenOutput(); };
             btnLogs.Click += delegate { OpenLogs(); };
             btnTheme.Click += delegate { chkDark.Checked = !chkDark.Checked; };
+            btnSettings.Click += delegate { ShowSettings(); };
+            btnUpdate = Btn("Update available", null, BtnKind.Primary);
+            btnUpdate.Height = S(32);
+            btnUpdate.Margin = new Padding(0, S(2), S(10), 0);
+            btnUpdate.Visible = false;
+            btnUpdate.Click += delegate { OpenUpdatePage(); };
+            icons.Controls.Add(btnUpdate);
             icons.Controls.Add(btnOpen);
             icons.Controls.Add(btnLogs);
             icons.Controls.Add(btnTheme);
+            icons.Controls.Add(btnSettings);
             g.Controls.Add(icons, 2, 0);
 
             // the theme is still kept in a check box (not shown) so the settings code stays the same
@@ -340,12 +367,12 @@ namespace EncodeMediaGui
             lv.MultiSelect = true;
             lv.AllowDrop = true;
             lv.Margin = new Padding(0);
-            lv.Columns.Add("Name", S(230));
+            lv.Columns.Add("Name", S(206));
             lv.Columns.Add("Size", S(72), HorizontalAlignment.Right);
-            lv.Columns.Add("Quality", S(112));
+            lv.Columns.Add("Quality", S(150));
             lv.Columns.Add("Audio", S(70));
             lv.Columns.Add("Subs", S(62));
-            lv.Columns.Add("Status", S(200));
+            lv.Columns.Add("Status", S(180));
             lv.Columns.Add("Folder", S(80));
             SetupList(lv, 36);
             lv.SelectedIndexChanged += delegate { ShowTracks(); SyncQualityToSelection(); };
@@ -398,6 +425,12 @@ namespace EncodeMediaGui
             lblTracksFile.Tag = "muted";
             lblTracksFile.Margin = new Padding(S(6), S(1), 0, 0);
             head.Controls.Add(lblTracksFile);
+            btnTitle = SmallBtn("Change title");
+            btnTitle.Margin = new Padding(S(10), 0, 0, 0);
+            btnTitle.Visible = false;
+            btnTitle.Click += delegate { ChooseTitle(); };
+            tips.SetToolTip(btnTitle, "Blu-ray / DVD: choose which title (film, extended cut, extra) to encode");
+            head.Controls.Add(btnTitle);
             g.Controls.Add(head, 0, 0);
             g.SetColumnSpan(head, 2);
 
@@ -425,7 +458,9 @@ namespace EncodeMediaGui
             lvAudio.SelectedIndexChanged += delegate { UpdateConvertButton(); };
             lvAudio.Resize += delegate { FitLastColumn(lvAudio); };
             lblAudio = SectionLabel("Audio tracks");
-            g.Controls.Add(Stack(lblAudio, lvAudio, new Padding(0, 0, S(8), 0)), 0, 2);
+            btnAllAudio = SmallBtn("Select all");
+            btnAllAudio.Click += delegate { TickAll(lvAudio); };
+            g.Controls.Add(Stack(HeadRow(lblAudio, btnAllAudio), lvAudio, new Padding(0, 0, S(8), 0)), 0, 2);
 
             lvSubs = new FlatListView();
             lvSubs.CheckBoxes = true;
@@ -439,7 +474,9 @@ namespace EncodeMediaGui
             lvSubs.ItemChecked += OnSubChecked;
             lvSubs.Resize += delegate { FitLastColumn(lvSubs); };
             lblSubs = SectionLabel("Subtitle tracks");
-            g.Controls.Add(Stack(lblSubs, lvSubs, new Padding(S(8), 0, 0, 0)), 1, 2);
+            btnAllSubs = SmallBtn("Select all");
+            btnAllSubs.Click += delegate { TickAll(lvSubs); };
+            g.Controls.Add(Stack(HeadRow(lblSubs, btnAllSubs), lvSubs, new Padding(S(8), 0, 0, 0)), 1, 2);
 
             btnConvert = Btn("Convert highlighted audio to E-AC-3 5.1 / copy", Glyph.Switch, BtnKind.Ghost);
             btnConvert.Margin = new Padding(0, S(6), 0, 0);
@@ -493,8 +530,8 @@ namespace EncodeMediaGui
             lblQualityHint = SectionLabel("Quality  ·  all files");
             g.Controls.Add(lblQualityHint);
             cmbQuality = new ChoiceList();
-            cmbQuality.SetItems(new string[] { "Low", "Medium", "High", "Very high", "Extreme", "Average bitrate" },
-                new string[] { "2–3 Mbps", "3–5 Mbps", "5–8 Mbps", "8–10 Mbps", "10–15 Mbps", "your kbps" });
+            cmbQuality.SetItems(new string[] { "Low", "Medium", "High", "Very high", "Average bitrate" },
+                new string[] { "2–3 Mbps", "3–5 Mbps", "5–8 Mbps", "8–10 Mbps", "your kbps" });
             cmbQuality.SelectedIndex = 2;
             cmbQuality.Dock = DockStyle.Fill;
             cmbQuality.Margin = new Padding(0);
@@ -541,10 +578,29 @@ namespace EncodeMediaGui
             cmbResolution.Segmented = true;
             cmbResolution.SetItems(new string[] { "1080p", "720p" }, null);
             cmbResolution.SelectedIndex = 0;
+            cmbResolution.SelectedIndexChanged += delegate { OnResolutionChosen(); };
             cmbResolution.Dock = DockStyle.Fill;
             cmbResolution.Margin = new Padding(0);
-            tips.SetToolTip(cmbResolution, "Larger pictures are scaled down to fit; smaller ones are never scaled up.");
+            tips.SetToolTip(cmbResolution, "Maximum picture size of the selected files (all files when none is selected). Larger pictures are scaled down to fit; smaller ones are never scaled up.");
             g.Controls.Add(cmbResolution);
+
+            g.Controls.Add(SectionLabel("Encoder"));
+            cmbEncoder = new ChoiceList();
+            cmbEncoder.Segmented = true;
+            cmbEncoder.SetItems(EncoderNames, null);
+            cmbEncoder.SelectedIndex = 0;
+            cmbEncoder.Dock = DockStyle.Fill;
+            cmbEncoder.Margin = new Padding(0);
+            cmbEncoder.SelectedIndexChanged += delegate
+            {
+                if (loadingSettings) return;
+                int e = cmbEncoder.SelectedIndex;
+                if (e == 3) SetStatus("CPU: works on any PC, but is many times slower than a graphics card (a film can take several hours) and keeps the CPU busy.", false);
+                else if (e == 0) SetStatus("Auto: NVIDIA if it works, else Intel Quick Sync, else the CPU.", false);
+                else SetStatus("Encoder: " + EncoderNames[e] + " for the next run. If it can't be started on this PC, the run stops with a message (choose Auto then).", false);
+            };
+            tips.SetToolTip(cmbEncoder, "Auto: NVIDIA NVENC if it works, else Intel Quick Sync, else the CPU. NVIDIA / Intel: that graphics encoder only. CPU: x265, slowest but works anywhere. Used for the whole run.");
+            g.Controls.Add(cmbEncoder);
 
             g.Controls.Add(SectionLabel("Remove from the encoded files"));
             chkTags = Toggle("Tags");
@@ -563,17 +619,47 @@ namespace EncodeMediaGui
             line.Margin = new Padding(0, S(12), 0, S(6));
             g.Controls.Add(line);
 
+            chkReplace = Toggle("Replace the original files");
+            chkReplace.Checked = false;
+            chkReplace.Danger = true;
+            chkReplace.CheckedChanged += delegate { OnReplaceChanged(); };
+            tips.SetToolTip(chkReplace, "After the result is verified (same video length as the original), it is saved where the original is, as <name>.mkv, and the original is deleted. Turns on Delete the source files. Blu-ray / DVD folders are never replaced.");
+            g.Controls.Add(chkReplace);
+
             chkDelete = Toggle("Delete the source files");
             chkDelete.Checked = false;
             chkDelete.Danger = true;
+            chkDelete.CheckedChanged += delegate
+            {
+                if (!IsRunning()) return;
+                SetStatus(chkDelete.Checked
+                    ? "Delete the source files is on for the movies you add to the queue from now on. The running encode keeps the choice it started with."
+                    : "Delete the source files is off for the movies you add to the queue from now on. The running encode keeps the choice it started with.", false);
+            };
             g.Controls.Add(chkDelete);
-            Label delHint = new Label();
-            delHint.Text = "Permanent (no Recycle Bin), only after the encode is verified. Off again after each run.";
+            delHint = new Label();
+            delHint.Text = DeleteHint();
             delHint.Tag = "faint";
             delHint.AutoSize = true;
             delHint.MaximumSize = new Size(S(250), 0);
             delHint.Margin = new Padding(0, 0, 0, S(4));
             g.Controls.Add(delHint);
+
+            g.Controls.Add(SectionLabel("When everything is done"));
+            cmbWhenDone = new ChoiceList();
+            cmbWhenDone.Segmented = true;
+            cmbWhenDone.SetItems(new string[] { "Nothing", "Sleep", "Shut down" }, null);
+            cmbWhenDone.SelectedIndex = 0;
+            cmbWhenDone.Dock = DockStyle.Fill;
+            cmbWhenDone.Margin = new Padding(0);
+            cmbWhenDone.SelectedIndexChanged += delegate
+            {
+                if (cmbWhenDone.SelectedIndex > 0)
+                    SetStatus("When the whole queue has finished, the PC will " + (cmbWhenDone.SelectedIndex == 1 ? "sleep" : "shut down") +
+                        " after a 60-second countdown you can cancel. This is used once, then goes back to Nothing.", false);
+            };
+            tips.SetToolTip(cmbWhenDone, "After the whole queue (including movies added to it) has finished: put the PC to sleep or shut it down, after a 60-second countdown you can cancel. Not after a cancelled run.");
+            g.Controls.Add(cmbWhenDone);
             return card;
         }
 
@@ -688,13 +774,35 @@ namespace EncodeMediaGui
             if (!showing && !tracksEditable) e.NewValue = e.CurrentValue;
         }
 
+        private int logGrow;   // how much the window grew to make room for the log (given back when it is hidden)
+
+        // The log is a short panel. Where the screen has room, the window grows by its height, so the queue, the tracks
+        // and the options keep their size; a maximized window (or one already as tall as the screen) makes room inside.
         private void ShowLog(bool show)
         {
             if (logCard == null || logCard.Visible == show) return;
+            int h = S(120);
+            SuspendLayout();
             root.SuspendLayout();
+            if (show && WindowState == FormWindowState.Normal)
+            {
+                Rectangle wa = Screen.FromControl(this).WorkingArea;
+                logGrow = Math.Max(0, Math.Min(h, wa.Height - Height));
+                if (logGrow > 0)
+                {
+                    Height += logGrow;
+                    if (IsHandleCreated && Bottom > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - Height);
+                }
+            }
             logCard.Visible = show;
-            root.RowStyles[LogRow].Height = show ? S(190) : 0;
+            root.RowStyles[LogRow].Height = show ? h : 0;
+            if (!show && logGrow > 0)
+            {
+                if (WindowState == FormWindowState.Normal) Height = Math.Max(MinimumSize.Height, Height - logGrow);
+                logGrow = 0;
+            }
             root.ResumeLayout(true);
+            ResumeLayout(true);
             btnLog.Text = show ? "Hide log" : "Show log";
             btnLog.Glyph = show ? Glyph.ChevronDown : Glyph.ChevronUp;
             btnLog.Invalidate();
@@ -746,15 +854,43 @@ namespace EncodeMediaGui
             return l;
         }
 
+        // a section label with a small button at the right end of the same line
+        private Control HeadRow(Label head, FlatBtn btn)
+        {
+            TableLayoutPanel t = Grid(2, 1);
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            t.AutoSize = true;
+            t.Dock = DockStyle.Fill;
+            head.Anchor = AnchorStyles.Left;
+            head.Margin = new Padding(0);
+            btn.Anchor = AnchorStyles.Right;
+            t.Controls.Add(head, 0, 0);
+            t.Controls.Add(btn, 1, 0);
+            return t;
+        }
+
+        private FlatBtn SmallBtn(string text)
+        {
+            FlatBtn b = Btn(text, null, BtnKind.Ghost);
+            b.Font = new Font(UiFontSemibold, 8.5f);
+            b.Height = S(24);
+            b.Width = Math.Max(b.PreferredWidth(), TextRenderer.MeasureText("Clear all", b.Font).Width + S(28));
+            b.Margin = new Padding(0);
+            b.Enabled = false;
+            return b;
+        }
+
         // a section label with a list under it, filling its cell
-        private Control Stack(Label head, ListView list, Padding margin)
+        private Control Stack(Control head, ListView list, Padding margin)
         {
             TableLayoutPanel t = Grid(1, 2);
             t.Dock = DockStyle.Fill;
             t.Margin = margin;
             t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             t.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            head.Margin = new Padding(0, 0, 0, S(4));
+            head.Margin = new Padding(0, 0, 0, head is Label ? S(4) : S(2));
             list.Dock = DockStyle.Fill;
             list.Margin = new Padding(0);
             t.Controls.Add(head, 0, 0);
@@ -842,6 +978,67 @@ namespace EncodeMediaGui
             return false;
         }
 
+        // ------------------------------------------------------------------ Blu-ray / DVD
+        // The folder that holds BDMV or VIDEO_TS (the BDMV / VIDEO_TS folder itself may be given), or null.
+        private static string DiscRoot(string path)
+        {
+            try
+            {
+                if (!Directory.Exists(path)) return null;
+                string p = Path.GetFullPath(path);
+                string leaf = Path.GetFileName(p.TrimEnd('\\'));
+                if (string.Equals(leaf, "BDMV", StringComparison.OrdinalIgnoreCase) || string.Equals(leaf, "VIDEO_TS", StringComparison.OrdinalIgnoreCase))
+                {
+                    p = Path.GetDirectoryName(p.TrimEnd('\\'));
+                    if (p == null) return null;
+                }
+                if (Directory.Exists(Path.Combine(p, Path.Combine("BDMV", "STREAM"))) || Directory.Exists(Path.Combine(p, "VIDEO_TS")))
+                    return p.Length > 3 ? p.TrimEnd('\\') : p;
+            }
+            catch { }
+            return null;
+        }
+
+        private static string DiscKind(string path)
+        {
+            if (File.Exists(path)) return "Disc image";
+            return Directory.Exists(Path.Combine(path, "BDMV")) ? "Blu-ray" : "DVD";
+        }
+
+        // Name of the encoded file (without .mkv), the same rule Encode-Media.ps1 uses.
+        private static string OutBase(string src)
+        {
+            if (!Directory.Exists(src)) return Path.GetFileNameWithoutExtension(src);
+            string name = Path.GetFileName(src.TrimEnd('\\'));
+            if (string.IsNullOrEmpty(name) || name.Contains(":"))
+            {
+                name = "";
+                try { name = new DriveInfo(src.Substring(0, 1)).VolumeLabel; } catch { }
+                if (string.IsNullOrEmpty(name)) name = "Disc";
+            }
+            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+            return name;
+        }
+
+        private static bool SourceExists(string src) { return File.Exists(src) || Directory.Exists(src); }
+
+        private static bool IsDiscFolder(string src) { return Directory.Exists(src); }
+
+        // Size of a file, or of the video on a disc (BDMV\STREAM or VIDEO_TS).
+        private static long SizeOf(string src)
+        {
+            try
+            {
+                if (File.Exists(src)) return new FileInfo(src).Length;
+                string d = Path.Combine(src, Path.Combine("BDMV", "STREAM"));
+                if (!Directory.Exists(d)) d = Path.Combine(src, "VIDEO_TS");
+                long total = 0;
+                foreach (string f in Directory.GetFiles(d)) total += new FileInfo(f).Length;
+                return total;
+            }
+            catch { return 0; }
+        }
+
         private static string FormatSize(long bytes)
         {
             double gb = bytes / 1073741824.0;
@@ -860,10 +1057,25 @@ namespace EncodeMediaGui
                 {
                     if (Directory.Exists(raw))
                     {
+                        string disc = DiscRoot(raw);
+                        if (disc != null)
+                        {
+                            // a Blu-ray / DVD folder is one movie
+                            if (AddOne(disc)) added++;
+                            continue;
+                        }
                         string[] inside = Directory.GetFiles(raw);
                         Array.Sort(inside, StringComparer.OrdinalIgnoreCase);
                         foreach (string f in inside)
                             if (IsVideo(f) && AddOne(f)) added++;
+                        // disc folders one level down (a folder of movies, each a disc)
+                        string[] subs = Directory.GetDirectories(raw);
+                        Array.Sort(subs, StringComparer.OrdinalIgnoreCase);
+                        foreach (string d in subs)
+                        {
+                            string sd = DiscRoot(d);
+                            if (sd != null && AddOne(sd)) added++;
+                        }
                     }
                     else if (File.Exists(raw))
                     {
@@ -891,21 +1103,23 @@ namespace EncodeMediaGui
         {
             string full = Path.GetFullPath(path);
             if (known.ContainsKey(full)) return false;
-            FileInfo fi = new FileInfo(full);
-            ListViewItem item = new ListViewItem(fi.Name);
-            item.SubItems.Add(FormatSize(fi.Length));
-            item.SubItems.Add(QualityText(defaultQuality, bitrateKbps));
+            bool isDir = Directory.Exists(full);
+            string parentDir = isDir ? (Path.GetDirectoryName(full.TrimEnd('\\')) ?? full) : Path.GetDirectoryName(full);
+            ListViewItem item = new ListViewItem(isDir ? OutBase(full) + "  [" + DiscKind(full) + "]" : Path.GetFileName(full));
+            item.SubItems.Add(FormatSize(SizeOf(full)));
+            item.SubItems.Add(QualityText(defaultQuality, bitrateKbps) + ResSuffix(DefaultRes()));
             item.SubItems.Add("reading...");
             item.SubItems.Add("reading...");
             item.SubItems.Add("");
-            item.SubItems.Add(fi.DirectoryName);
+            item.SubItems.Add(parentDir);
             fileQuality[full] = defaultQuality;
+            fileRes[full] = DefaultRes();
             fileKbps[full] = bitrateKbps;
             item.UseItemStyleForSubItems = false;   // lets the Status cell have its own colour
             item.Tag = full;
             lv.Items.Add(item);
             known[full] = true;
-            lastInputDir = fi.DirectoryName;
+            lastInputDir = parentDir;
             FileTracks ft = new FileTracks();
             ft.Item = item;
             tracks[full] = ft;
@@ -927,7 +1141,7 @@ namespace EncodeMediaGui
                 dlg.Title = "Choose the video files to encode";
                 dlg.Multiselect = true;
                 dlg.CheckFileExists = true;
-                dlg.Filter = "Video files|*.mkv;*.mp4;*.mov;*.m4v;*.avi;*.ts;*.m2ts;*.wmv;*.webm|All files|*.*";
+                dlg.Filter = "Video files and disc images|*.mkv;*.mp4;*.mov;*.m4v;*.avi;*.ts;*.m2ts;*.wmv;*.webm;*.iso|All files|*.*";
                 if (lastInputDir.Length > 0 && Directory.Exists(lastInputDir)) dlg.InitialDirectory = lastInputDir;
                 if (dlg.ShowDialog(this) == DialogResult.OK) AddPaths(dlg.FileNames);
             }
@@ -937,7 +1151,7 @@ namespace EncodeMediaGui
         {
             using (FolderBrowserDialog dlg = new FolderBrowserDialog())
             {
-                dlg.Description = "Add every video file in this folder (subfolders are not included).";
+                dlg.Description = "Add every video file in this folder (subfolders are not included), or a Blu-ray / DVD folder (holding BDMV or VIDEO_TS).";
                 dlg.ShowNewFolderButton = false;
                 if (lastInputDir.Length > 0 && Directory.Exists(lastInputDir)) dlg.SelectedPath = lastInputDir;
                 if (dlg.ShowDialog(this) == DialogResult.OK)
@@ -959,6 +1173,7 @@ namespace EncodeMediaGui
                 tracks.Remove((string)it.Tag);
                 fileState.Remove((string)it.Tag);
                 fileQuality.Remove((string)it.Tag);
+                fileRes.Remove((string)it.Tag); fileDelete.Remove((string)it.Tag); fileReplace.Remove((string)it.Tag); fileTitle.Remove((string)it.Tag);
                 fileKbps.Remove((string)it.Tag);
                 lv.Items.Remove(it);
             }
@@ -974,6 +1189,7 @@ namespace EncodeMediaGui
             tracks.Clear();
             fileState.Clear();
             fileQuality.Clear();
+            fileRes.Clear(); fileDelete.Clear(); fileReplace.Clear(); fileTitle.Clear();
             fileKbps.Clear();
             UpdateTotals();
             ShowTracks();
@@ -985,7 +1201,7 @@ namespace EncodeMediaGui
             long total = 0;
             foreach (ListViewItem it in lv.Items)
             {
-                try { if (File.Exists((string)it.Tag)) total += new FileInfo((string)it.Tag).Length; } catch { }
+                total += SizeOf((string)it.Tag);
             }
             if (lv.Items.Count == 0) lblTotal.Text = "";
             else lblTotal.Text = "·  " + lv.Items.Count + (lv.Items.Count == 1 ? " file" : " files") + "  ·  " + FormatSize(total);
@@ -1082,7 +1298,7 @@ namespace EncodeMediaGui
             foreach (ListViewItem it in pick)
             {
                 string src = (string)it.Tag;
-                if (!File.Exists(src))
+                if (!SourceExists(src))
                 {
                     MessageBox.Show(this, "This file no longer exists:\n\n" + src + "\n\nRemove it from the list.",
                         "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1092,7 +1308,7 @@ namespace EncodeMediaGui
                 tracks.TryGetValue(src, out ft);
                 if (ft != null && ft.State == 0) reading++;
                 else if (ft != null && ft.State == 1 && ft.Audio.Count > 0 && CountKept(ft, true) == 0) noAudio.Add(it.Text);
-                string target = Path.Combine(outDir, Path.GetFileNameWithoutExtension(src) + ".mkv");
+                string target = TargetOf(src, outDir);
                 if (string.Equals(target, src, StringComparison.OrdinalIgnoreCase)) clash++;
                 else if (File.Exists(target)) existing++;
             }
@@ -1118,14 +1334,77 @@ namespace EncodeMediaGui
                     "cVa Encoder for Plex", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (r != DialogResult.Yes) return;
             }
+            // "Delete the source files" as it is now is stored with each file being queued
+            bool del = chkDelete.Checked;
+            bool rep = chkReplace.Checked;
+            if (rep)
+            {
+                DialogResult r = MessageBox.Show(this,
+                    "Replace the original files is on: once the encode of each of the " + pick.Count + " file(s) you are queuing has been verified, " +
+                    "the result is saved where the original is and the original is " + RemoveWords() + ".\n\nAre you sure?",
+                    "Replace original files", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                if (r != DialogResult.Yes) return;
+            }
+            else if (del)
+            {
+                DialogResult r = MessageBox.Show(this,
+                    "Delete the source files is on, so the source of the " + pick.Count + " file(s) you are queuing will be " + RemoveWords() + " " +
+                    "once its encode has been verified.\n\nAre you sure?",
+                    "Delete source files", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                if (r != DialogResult.Yes) return;
+            }
             if (!IsRunning()) return;   // the run ended while a message was open: Start encodes them
-            foreach (ListViewItem it in pick) SetRowStatus((string)it.Tag, StWaiting, "Queued · next run");
+            foreach (ListViewItem it in pick)
+            {
+                string src = (string)it.Tag;
+                if (del) fileDelete.Add(src); else fileDelete.Remove(src);
+                if (rep) fileReplace.Add(src); else fileReplace.Remove(src);
+                SetRowStatus(src, StWaiting, QueuedNote(del && !IsDiscFolder(src), rep && !IsDiscFolder(src)));   // disc folders are never deleted
+            }
             UpdateQueueButton();
             ShowTracks();
             int left = 0;
             foreach (ListViewItem it in lv.Items) if (IsPending((string)it.Tag)) left++;
             SetStatus(pick.Count + " file(s) added to the queue. They start when the current run ends, with the same output folder and options." +
                 (left > 0 ? " " + left + " new file(s) are not queued yet." : ""), false);
+        }
+
+        // Replace the original needs Delete the source files: ticking Replace ticks Delete and locks it on.
+        private void OnReplaceChanged()
+        {
+            if (chkReplace.Checked)
+            {
+                if (!chkDelete.Checked) { deleteByReplace = true; chkDelete.Checked = true; }
+                chkDelete.Enabled = false;
+            }
+            else
+            {
+                chkDelete.Enabled = true;
+                if (deleteByReplace) chkDelete.Checked = false;
+                deleteByReplace = false;
+            }
+            if (IsRunning() && !loadingSettings)
+                SetStatus(chkReplace.Checked
+                    ? "Replace the original files is on for the movies you add to the queue from now on."
+                    : "Replace the original files is off for the movies you add to the queue from now on.", false);
+        }
+
+        // Where the result of src will be saved: next to the original when replacing it (null when it takes the
+        // original's own name, which is the replacement itself), else in the output folder.
+        private string TargetOf(string src, string outDir)
+        {
+            string name = OutBase(src) + ".mkv";
+            if (chkReplace.Checked && !IsDiscFolder(src))
+            {
+                string t = Path.Combine(Path.GetDirectoryName(src), name);
+                return string.Equals(t, src, StringComparison.OrdinalIgnoreCase) ? null : t;
+            }
+            return Path.Combine(outDir, name);
+        }
+
+        private static string QueuedNote(bool del, bool rep)
+        {
+            return "Queued · next run" + (rep ? " · replace original" : del ? " · delete source" : "");
         }
 
         // Back to a plain row: a file added during a run that was never queued; Start encodes it later.
@@ -1136,6 +1415,148 @@ namespace EncodeMediaGui
             if (it == null) return;
             it.SubItems[ColStatus].Text = "";
             it.SubItems[ColStatus].ForeColor = T.Text;
+        }
+
+        // ---- Blu-ray / DVD titles
+        private DiscTitle CurrentTitle(string path, FileTracks ft)
+        {
+            int t;
+            fileTitle.TryGetValue(path, out t);
+            foreach (DiscTitle d in ft.Titles) if (t > 0 ? d.Number == t : d.Main) return d;
+            return ft.Titles.Count > 0 ? ft.Titles[0] : null;
+        }
+
+        private string TitleSpec(string src)
+        {
+            int t;
+            return fileTitle.TryGetValue(src, out t) && t > 0 ? t.ToString() : "";
+        }
+
+        // Lets you pick another title of the selected disc; its tracks are then read again (the ticks start over).
+        private void ChooseTitle()
+        {
+            FileTracks ft = SelectedTracks();
+            if (ft == null || ft.Titles.Count < 2 || lv.SelectedItems.Count != 1) return;
+            string path = (string)lv.SelectedItems[0].Tag;
+            if (IsLocked(path)) return;
+            DiscTitle cur = CurrentTitle(path, ft);
+
+            Form dlg = ThemedDialog("Choose the title");
+            TableLayoutPanel g = Grid(1, 3);
+            g.Dock = DockStyle.Fill;
+            g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            g.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            dlg.Controls.Add(g);
+            Label intro = new Label();
+            intro.Text = "Titles of " + Path.GetFileNameWithoutExtension(lv.SelectedItems[0].Text) + ", longest first. The main title is picked automatically; choose another for an extended cut or an extra. Its tracks are read again.";
+            intro.Tag = "muted";
+            intro.AutoSize = true;
+            intro.MaximumSize = new Size(S(440), 0);
+            intro.Margin = new Padding(0, 0, 0, S(10));
+            g.Controls.Add(intro, 0, 0);
+            ChoiceList list = new ChoiceList();
+            string[] texts = new string[ft.Titles.Count];
+            string[] hints = new string[ft.Titles.Count];
+            int sel = 0;
+            for (int i = 0; i < ft.Titles.Count; i++)
+            {
+                DiscTitle d = ft.Titles[i];
+                texts[i] = d.Number + ".  " + d.Label;
+                hints[i] = (d.Main ? "main  ·  " : "") + (d.Bytes > 0 ? FormatSize(d.Bytes) : "");
+                if (d == cur) sel = i;
+            }
+            list.SetItems(texts, hints);
+            list.SelectedIndex = sel;
+            list.Dock = DockStyle.Top;
+            list.Margin = new Padding(0);
+            Panel scroller = new Panel();
+            scroller.Dock = DockStyle.Fill;
+            scroller.AutoScroll = true;
+            scroller.Margin = new Padding(0);
+            scroller.Controls.Add(list);
+            g.Controls.Add(scroller, 0, 1);
+            FlatBtn ok = Btn("Use this title", null, BtnKind.Primary);
+            FlatBtn cancel = Btn("Cancel", null, BtnKind.Secondary);
+            ok.Click += delegate { dlg.DialogResult = DialogResult.OK; };
+            cancel.Click += delegate { dlg.DialogResult = DialogResult.Cancel; };
+            g.Controls.Add(DialogButtons(ok, cancel), 0, 2);
+            dlg.CancelButton = cancel;
+            dlg.ClientSize = new Size(S(500), Math.Min(S(150) + list.Height + intro.PreferredHeight, Screen.FromControl(this).WorkingArea.Height - S(80)));
+            StyleTree(dlg, T.Back);
+            using (dlg)
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            }
+            DiscTitle pick = ft.Titles[Math.Max(0, list.SelectedIndex)];
+            if (pick == cur) return;
+            if (pick.Main) fileTitle.Remove(path); else fileTitle[path] = pick.Number;
+            ft.State = 0;
+            ft.Audio = new List<AudioTrack>();
+            ft.Subs = new List<SubTrack>();
+            RefreshRow(ft);
+            if (pick.Bytes > 0) { ft.Item.SubItems[1].Text = FormatSize(pick.Bytes); UpdateTotals(); }
+            ShowTracks();
+            QueueProbe(path);
+            SetStatus("Title " + pick.Number + " chosen. Reading its tracks…", false);
+        }
+
+        // A small modal window in the app's theme.
+        private Form ThemedDialog(string text)
+        {
+            Form dlg = new Form();
+            dlg.Text = text;
+            dlg.Font = Font;
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+            dlg.MaximizeBox = false;
+            dlg.MinimizeBox = false;
+            dlg.ShowInTaskbar = false;
+            dlg.ShowIcon = false;
+            dlg.StartPosition = FormStartPosition.CenterParent;
+            dlg.AutoScaleMode = AutoScaleMode.None;
+            dlg.BackColor = T.Back;
+            dlg.Padding = new Padding(S(16));
+            dlg.HandleCreated += delegate
+            {
+                try
+                {
+                    int on = dark ? 1 : 0;
+                    if (DwmSetWindowAttribute(dlg.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(dlg.Handle, 19, ref on, 4);
+                    int caption = T.Back.R | (T.Back.G << 8) | (T.Back.B << 16);
+                    DwmSetWindowAttribute(dlg.Handle, 35, ref caption, 4);
+                }
+                catch { }
+            };
+            return dlg;
+        }
+
+        private FlowLayoutPanel DialogButtons(FlatBtn primary, FlatBtn secondary)
+        {
+            FlowLayoutPanel buttons = new FlowLayoutPanel();
+            buttons.FlowDirection = FlowDirection.RightToLeft;
+            buttons.AutoSize = true;
+            buttons.Dock = DockStyle.Fill;
+            buttons.WrapContents = false;
+            buttons.Margin = new Padding(0, S(12), 0, 0);
+            primary.Size = new Size(Math.Max(primary.Width, S(96)), S(36));
+            primary.Margin = new Padding(S(8), 0, 0, 0);
+            buttons.Controls.Add(primary);
+            if (secondary != null)
+            {
+                secondary.Size = new Size(Math.Max(secondary.Width, S(96)), S(36));
+                secondary.Margin = new Padding(0);
+                buttons.Controls.Add(secondary);
+            }
+            return buttons;
+        }
+
+        // ---- Recycle Bin (Settings): how removed originals are described
+        private string RemoveWords() { return defRecycle ? "moved to the Recycle Bin" : "deleted PERMANENTLY (not moved to the Recycle Bin)"; }
+
+        private string DeleteHint()
+        {
+            return (defRecycle ? "Originals go to the Recycle Bin (where it can take them; otherwise they are kept)" : "Permanent (no Recycle Bin)") +
+                ", only after the encode is verified. Back to the Settings choice after each run. During a run they apply to the movies you add to the queue.";
         }
 
         private static string ScriptPath()
@@ -1254,13 +1675,13 @@ namespace EncodeMediaGui
                 string src = (string)it.Tag;
                 if (IsDone(src)) continue;   // already encoded in this session
                 queued.Add(src);
-                if (!File.Exists(src))
+                if (!SourceExists(src))
                 {
                     MessageBox.Show(this, "This file no longer exists:\n\n" + src + "\n\nRemove it from the list and try again.",
                         "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
-                string target = Path.Combine(outDir, Path.GetFileNameWithoutExtension(src) + ".mkv");
+                string target = TargetOf(src, outDir);
                 if (string.Equals(target, src, StringComparison.OrdinalIgnoreCase)) clash++;
                 else if (File.Exists(target)) existing++;
                 FileTracks ft;
@@ -1268,7 +1689,7 @@ namespace EncodeMediaGui
                 string cSpec = "";
                 if (tracks.TryGetValue(src, out ft) && ft.State == 1) { aSpec = AudioSpec(ft); sSpec = SubSpec(ft); cSpec = ConvertSpec(ft); }
                 // path <TAB> audio <TAB> subtitles <TAB> audio to convert <TAB> quality preset
-                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src));
+                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (chkDelete.Checked ? "delete" : "keep") + "\t" + (chkReplace.Checked ? "replace" : "") + "\t" + TitleSpec(src));
             }
             if (queued.Count == 0)
             {
@@ -1292,10 +1713,19 @@ namespace EncodeMediaGui
                     "cVa Encoder for Plex", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (r != DialogResult.Yes) return;
             }
-            if (chkDelete.Checked)
+            if (chkReplace.Checked)
             {
                 DialogResult r = MessageBox.Show(this,
-                    "Each source file will be deleted PERMANENTLY (not moved to the Recycle Bin) once its encode has been verified.\n\n" +
+                    "Replace the original files is on: once each encode has been verified (same video length), the result is saved where the original is " +
+                    "(as <name>.mkv) and the original is " + RemoveWords() + ". If it can't be verified, the original is kept " +
+                    "and the result goes to the output folder. Blu-ray / DVD folders are never replaced or deleted.\n\nAre you sure?",
+                    "Replace original files", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                if (r != DialogResult.Yes) return;
+            }
+            else if (chkDelete.Checked)
+            {
+                DialogResult r = MessageBox.Show(this,
+                    "Each source file will be " + RemoveWords() + " once its encode has been verified.\n\n" +
                     "Are you sure?", "Delete source files", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 if (r != DialogResult.Yes) return;
             }
@@ -1326,7 +1756,9 @@ namespace EncodeMediaGui
             args.Append(" -OutputFolder ").Append(Quote(outDir));
             args.Append(" -Quality ").Append(QualitySpec(defaultQuality, bitrateKbps));
             args.Append(" -Resolution ").Append(ResolutionKeys[Math.Max(0, cmbResolution.SelectedIndex)]);
+            args.Append(" -Encoder ").Append(EncoderKeys[Math.Max(0, cmbEncoder.SelectedIndex)]);
             if (!chkDelete.Checked) args.Append(" -KeepSource");
+            if (defRecycle) args.Append(" -RecycleSource");
             if (!chkTags.Checked) args.Append(" -KeepTags");
             if (!chkChapters.Checked) args.Append(" -KeepChapters");
             if (!chkCover.Checked) args.Append(" -KeepCover");
@@ -1347,6 +1779,7 @@ namespace EncodeMediaGui
 
             SaveSettings();
             if (followUp) ContinueProgress(queued); else ResetProgress(queued);
+            if (defAlwaysLog) ShowLog(true);
             runFiles.Clear();
             foreach (string q in queued) runFiles.Add(q);
             try
@@ -1443,7 +1876,7 @@ namespace EncodeMediaGui
             {
                 string src = (string)it.Tag;
                 if (!IsWaiting(src)) continue;
-                if (!File.Exists(src)) { cntFail++; SetRowStatus(src, StFailed, "Failed: the file no longer exists"); continue; }
+                if (!SourceExists(src)) { cntFail++; SetRowStatus(src, StFailed, "Failed: the file no longer exists"); continue; }
                 FileTracks ft;
                 tracks.TryGetValue(src, out ft);
                 // changed after it was queued (audio unticked): back to "not queued" until it is checked again
@@ -1451,7 +1884,7 @@ namespace EncodeMediaGui
                 string aSpec = "", sSpec = "", cSpec = "";
                 if (ft != null && ft.State == 1) { aSpec = AudioSpec(ft); sSpec = SubSpec(ft); cSpec = ConvertSpec(ft); }
                 queued.Add(src);
-                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src));
+                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (fileDelete.Contains(src) ? "delete" : "keep") + "\t" + (fileReplace.Contains(src) ? "replace" : "") + "\t" + TitleSpec(src));
             }
             if (queued.Count == 0) return false;
             string outDir = txtOut.Text.Trim().Trim(new char[] { '"' });
@@ -1645,7 +2078,7 @@ namespace EncodeMediaGui
                 notQueued++;
                 ClearRowStatus(k);
             }
-            runFiles.Clear();
+            runFiles.Clear(); fileDelete.Clear(); fileReplace.Clear();
             SetBusy(false);
             UpdateTotals();
             Text = "cVa Encoder for Plex " + Program.VersionText();
@@ -1670,7 +2103,7 @@ namespace EncodeMediaGui
                 lblNow.Text = "Finished";
                 lblStep.Text = counts;
                 SetStatus("Finished. " + counts + " Logs: " + LogFolder(), false);
-                MessageBox.Show(this, "Encoding finished.\n\n" + counts, "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                FinishNotice("Encoding finished.", counts, false);
             }
             else
             {
@@ -1679,10 +2112,181 @@ namespace EncodeMediaGui
                 ShowLog(true);
                 string why = lastError != null ? lastError : "At least one file failed.";
                 SetStatus(why, true);
-                MessageBox.Show(this, why + "\n\n" + counts + "\n\nThe details are in the log shown above and in the log files (log button at the top).",
-                    "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                FinishNotice(why, counts + "\n\nThe details are in the log shown above and in the log files (log button at the top).", true);
             }
             Activate();
+        }
+
+        // ---- the end of the queue: a Windows notification, then the summary or the chosen Sleep / Shut down
+        private NotifyIcon notifier;
+
+        private void Notify(string title, string text)
+        {
+            try
+            {
+                if (notifier == null)
+                {
+                    notifier = new NotifyIcon();
+                    notifier.Icon = Icon ?? SystemIcons.Application;
+                    notifier.Text = "cVa Encoder for Plex";
+                    notifier.BalloonTipClicked += delegate { if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); };
+                }
+                notifier.Visible = true;
+                notifier.ShowBalloonTip(15000, title, text.Length > 240 ? text.Substring(0, 240) + "…" : text, ToolTipIcon.Info);
+                System.Windows.Forms.Timer hide = new System.Windows.Forms.Timer();
+                hide.Interval = 60000;
+                hide.Tick += delegate { hide.Stop(); hide.Dispose(); if (notifier != null) notifier.Visible = false; };
+                hide.Start();
+            }
+            catch { }
+        }
+
+        private void FinishNotice(string headline, string details, bool problem)
+        {
+            int action = cmbWhenDone.SelectedIndex;
+            // the notification only matters when the window isn't in front (or the PC is about to sleep / shut down)
+            if (action > 0 || !ContainsFocus || WindowState == FormWindowState.Minimized)
+                Notify(problem ? "Encoding finished with problems" : "Encoding finished", headline + " " + details.Split('\n')[0]);
+            if (action > 0)
+            {
+                cmbWhenDone.SelectedIndex = 0;   // used once
+                if (PowerCountdown(action)) return;
+            }
+            MessageBox.Show(this, headline + "\n\n" + details, "cVa Encoder for Plex", MessageBoxButtons.OK, problem ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        }
+
+        // A 60-second countdown with Cancel; true when the PC was put to sleep / shut down.
+        private bool PowerCountdown(int action)
+        {
+            bool test = Environment.GetEnvironmentVariable("ENCODEMEDIA_TEST_POWER") == "1";   // testing: no real sleep / shut down
+            string verb = action == 1 ? "sleep" : "shut down";
+            int left = test ? 3 : 60;
+            Form dlg = ThemedDialog("cVa Encoder for Plex");
+            TableLayoutPanel g = Grid(1, 2);
+            g.Dock = DockStyle.Fill;
+            g.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            dlg.Controls.Add(g);
+            Label msg = new Label();
+            msg.AutoSize = true;
+            msg.MaximumSize = new Size(S(400), 0);
+            g.Controls.Add(msg, 0, 0);
+            FlatBtn now = Btn(action == 1 ? "Sleep now" : "Shut down now", null, BtnKind.Primary);
+            FlatBtn cancel = Btn("Cancel", null, BtnKind.Secondary);
+            now.Click += delegate { dlg.DialogResult = DialogResult.OK; };
+            cancel.Click += delegate { dlg.DialogResult = DialogResult.Cancel; };
+            g.Controls.Add(DialogButtons(now, cancel), 0, 1);
+            dlg.CancelButton = cancel;
+            MethodInvoker setText = delegate
+            {
+                msg.Text = "Encoding finished. The PC will " + verb + " in " + left + " second" + (left == 1 ? "" : "s") + ".\n\nPress Cancel to stay on.";
+            };
+            setText();
+            System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
+            tick.Interval = 1000;
+            tick.Tick += delegate { left--; if (left <= 0) { tick.Stop(); dlg.DialogResult = DialogResult.OK; } else setText(); };
+            dlg.ClientSize = new Size(S(440), S(170));
+            StyleTree(dlg, T.Back);
+            DialogResult r;
+            using (dlg)
+            {
+                tick.Start();
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                r = dlg.ShowDialog(this);
+                tick.Stop();
+                tick.Dispose();
+            }
+            if (r != DialogResult.OK) { SetStatus("The " + verb + " was cancelled.", false); return false; }
+            SaveSettings();
+            if (test) { SetStatus("[test] the PC would " + verb + " now.", false); return true; }
+            try
+            {
+                if (action == 1) Application.SetSuspendState(PowerState.Suspend, false, false);
+                else
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo("shutdown.exe", "/s /t 0");
+                    psi.CreateNoWindow = true;
+                    psi.UseShellExecute = false;
+                    Process.Start(psi);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SetStatus("Could not " + verb + " the PC: " + ex.Message, true);
+                return false;
+            }
+        }
+
+        // ---- update check: asks GitHub for the latest release (only when switched on in Settings, or with Check now)
+        private const string ReleasesApi = "https://api.github.com/repos/djaycva/cVa-Encoder-for-Plex/releases/latest";
+        private const string ReleasesPage = "https://github.com/djaycva/cVa-Encoder-for-Plex/releases/latest";
+
+        private void CheckForUpdates(bool manual)
+        {
+            Thread t = new Thread(delegate()
+            {
+                string tag = null, url = null, error = null;
+                try
+                {
+                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;   // TLS 1.2
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ReleasesApi);
+                    req.UserAgent = "cVa-Encoder-for-Plex/" + Program.VersionText();
+                    req.Accept = "application/vnd.github+json";
+                    req.Timeout = 15000;
+                    req.ReadWriteTimeout = 15000;
+                    using (WebResponse resp = req.GetResponse())
+                    using (StreamReader rd = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string json = rd.ReadToEnd();
+                        Match m = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([0-9][0-9.]*)\"");
+                        if (m.Success) tag = m.Groups[1].Value;
+                        Match u = Regex.Match(json, "\"html_url\"\\s*:\\s*\"(https://github\\.com/[^\"]+/releases/tag/[^\"]+)\"");
+                        if (u.Success) url = u.Groups[1].Value;
+                    }
+                    if (tag == null) error = "the answer from GitHub had no version";
+                }
+                catch (Exception ex) { error = ex.Message; }
+                try { BeginInvoke(new MethodInvoker(delegate { OnUpdateChecked(tag, url, error, manual); })); } catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private void OnUpdateChecked(string tag, string url, string error, bool manual)
+        {
+            if (error != null)
+            {
+                if (manual) MessageBox.Show(this, "Could not check for updates:\n\n" + error, "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            Version latest, mine = Assembly.GetExecutingAssembly().GetName().Version;
+            if (!Version.TryParse(tag.Split('.').Length == 2 ? tag + ".0" : tag, out latest)) return;
+            Version mine3 = new Version(mine.Major, mine.Minor, Math.Max(0, mine.Build));
+            Version latest3 = new Version(latest.Major, latest.Minor, Math.Max(0, latest.Build));
+            if (latest3 > mine3)
+            {
+                updateUrl = url ?? ReleasesPage;
+                btnUpdate.Text = "Version " + tag + " available";
+                btnUpdate.Width = TextRenderer.MeasureText(btnUpdate.Text, btnUpdate.Font).Width + S(28);
+                btnUpdate.Visible = true;
+                tips.SetToolTip(btnUpdate, "Open the download page of version " + tag);
+                if (manual)
+                {
+                    DialogResult r = MessageBox.Show(this, "Version " + tag + " is available (you have " + Program.VersionText() + ").\n\nOpen the download page?",
+                        "cVa Encoder for Plex", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                    if (r == DialogResult.Yes) OpenUpdatePage();
+                }
+                else SetStatus("Version " + tag + " is available: click the button at the top right to download it.", false);
+            }
+            else if (manual)
+                MessageBox.Show(this, "You have the latest version (" + Program.VersionText() + ").", "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private void OpenUpdatePage()
+        {
+            try { Process.Start(updateUrl ?? ReleasesPage); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
 
         private void OpenLogs()
@@ -1718,14 +2322,20 @@ namespace EncodeMediaGui
             btnStart.Invalidate();
             btnCancel.Enabled = busy;
             txtOut.Enabled = !busy;
-            cmbResolution.Enabled = !busy;
-            chkDelete.Enabled = !busy;
+            chkDelete.Enabled = !chkReplace.Checked;   // during a run it applies to the files added to the queue (see AddToQueue)
             chkTags.Enabled = !busy;
+            cmbEncoder.Enabled = !busy;   // one encoder per run (movies added to the queue use the same one)
             chkChapters.Enabled = !busy;
             chkCover.Enabled = !busy;
             chkNames.Enabled = !busy;
             ShowTracks();
-            if (!busy) chkDelete.Checked = false; // never carried over to the next run
+            if (!busy)
+            {
+                // never carried over to the next run: back to the Settings choice
+                chkReplace.Checked = false;
+                chkDelete.Checked = false;
+                chkReplace.Checked = defReplace;
+            }
         }
 
         private void SetStatus(string text, bool error)
@@ -1783,6 +2393,16 @@ namespace EncodeMediaGui
             public ListViewItem Item;
             public List<AudioTrack> Audio = new List<AudioTrack>();
             public List<SubTrack> Subs = new List<SubTrack>();
+            public List<DiscTitle> Titles = new List<DiscTitle>();   // Blu-ray / DVD only
+        }
+
+        private sealed class DiscTitle
+        {
+            public int Number;
+            public string Label = "";
+            public int Seconds;
+            public long Bytes;
+            public bool Main;
         }
 
         private static string ChannelText(int ch)
@@ -1883,6 +2503,14 @@ namespace EncodeMediaGui
             FileTracks ft = SelectedTracks();
             bool ready = false;
             lblTracksFile.Text = lv.SelectedItems.Count == 1 ? "·  " + Path.GetFileNameWithoutExtension(lv.SelectedItems[0].Text) : "";
+            bool hasTitles = ft != null && ft.Titles.Count > 1 && lv.SelectedItems.Count == 1;
+            if (btnTitle.Visible != hasTitles) btnTitle.Visible = hasTitles;
+            if (hasTitles)
+            {
+                DiscTitle cur = CurrentTitle((string)lv.SelectedItems[0].Tag, ft);
+                if (cur != null) lblTracksFile.Text += "  ·  title " + cur.Number + " of " + ft.Titles.Count + (cur.Main ? " (main)" : "");
+                btnTitle.Enabled = ft.State != 0 && !IsLocked((string)lv.SelectedItems[0].Tag);
+            }
             if (lv.SelectedItems.Count == 0)
                 lblTracks.Text = "Select a file in the queue to choose which audio and subtitle tracks to keep.";
             else if (lv.SelectedItems.Count > 1)
@@ -1944,6 +2572,7 @@ namespace EncodeMediaGui
             if (ready && !on) lblTracks.Text = "This file is in the running encode, so its tracks can't be changed now.";
             // the lists stay enabled (a disabled list turns grey); ticks are refused in OnTrackCheck instead
             tracksEditable = on;
+            UpdateAllButtons();
             lvAudio.Invalidate();
             lvSubs.Invalidate();
             UpdateConvertButton();
@@ -1987,6 +2616,35 @@ namespace EncodeMediaGui
             if (ft == null || t == null) return;
             t.Keep = e.Item.Checked;
             RefreshRow(ft);
+            UpdateAllButtons();
+        }
+
+        // "Select all" ticks every track of the list; when all are ticked already it reads "Clear all" and unticks them.
+        private void TickAll(ListView list)
+        {
+            if (!tracksEditable || list.Items.Count == 0) return;
+            bool all = true;
+            foreach (ListViewItem it in list.Items) if (!it.Checked) { all = false; break; }
+            list.BeginUpdate();
+            try { foreach (ListViewItem it in list.Items) it.Checked = !all; }
+            finally { list.EndUpdate(); }
+            UpdateAllButtons();
+        }
+
+        private void UpdateAllButtons()
+        {
+            if (btnAllAudio == null) return;
+            UpdateAllButton(btnAllAudio, lvAudio);
+            UpdateAllButton(btnAllSubs, lvSubs);
+        }
+
+        private void UpdateAllButton(FlatBtn b, ListView list)
+        {
+            bool all = list.Items.Count > 0;
+            foreach (ListViewItem it in list.Items) if (!it.Checked) { all = false; break; }
+            string text = all ? "Clear all" : "Select all";
+            if (b.Text != text) { b.Text = text; b.Invalidate(); }
+            b.Enabled = tracksEditable && list.Items.Count > 0;
         }
 
         private void OnSubChecked(object sender, ItemCheckedEventArgs e)
@@ -1997,6 +2655,7 @@ namespace EncodeMediaGui
             if (ft == null || t == null) return;
             t.Keep = e.Item.Checked;
             RefreshRow(ft);
+            UpdateAllButtons();
         }
 
         // ---- quality per file
@@ -2024,7 +2683,7 @@ namespace EncodeMediaGui
             string path = (string)it.Tag;
             fileQuality[path] = q;
             if (q == AvgBitrate) fileKbps[path] = bitrateKbps;
-            it.SubItems[ColQuality].Text = QualityText(q, KbpsOf(path));
+            it.SubItems[ColQuality].Text = QualityText(q, KbpsOf(path)) + ResSuffix(ResOf(path));
         }
 
         private void OnQualityChosen()
@@ -2045,6 +2704,38 @@ namespace EncodeMediaGui
                 foreach (ListViewItem it in lv.Items) { if (IsLocked((string)it.Tag)) continue; SetFileQuality(it, q); n++; }
                 if (n > 0) SetStatus("Quality " + name + " set for " + (IsRunning() ? n + " file(s) not in the running encode." : "all " + n + " file(s)."), false);
             }
+            SaveSettings();
+        }
+
+        // ---- resolution per file, set like the quality: the selected files, or all files when none is selected.
+        // During a run the files in the running encode keep theirs; new and queued files can still be changed.
+        private int DefaultRes() { return Math.Max(0, cmbResolution.SelectedIndex); }
+
+        private int ResOf(string path)
+        {
+            int r;
+            return fileRes.TryGetValue(path, out r) ? r : DefaultRes();
+        }
+
+        // shown after the quality in the Quality column when it isn't the usual 1080p
+        private static string ResSuffix(int r) { return r == 0 ? "" : " · " + ResolutionKeys[r]; }
+
+        private void OnResolutionChosen()
+        {
+            if (syncingQuality || loadingSettings) return;
+            int r = DefaultRes();
+            int n = 0;
+            bool sel = lv.SelectedItems.Count > 0;
+            foreach (ListViewItem it in (sel ? (System.Collections.IEnumerable)lv.SelectedItems : lv.Items))
+            {
+                string path = (string)it.Tag;
+                if (IsLocked(path)) continue;
+                fileRes[path] = r;
+                it.SubItems[ColQuality].Text = QualityText(QualityOf(path), KbpsOf(path)) + ResSuffix(r);
+                n++;
+            }
+            if (n > 0) SetStatus("Resolution " + ResolutionKeys[r] + " set for " + n + (sel ? " selected file(s)" : IsRunning() ? " file(s) not in the running encode" : " file(s)") +
+                (IsRunning() && sel ? " (files being encoded keep theirs)." : "."), false);
             SaveSettings();
         }
 
@@ -2069,6 +2760,7 @@ namespace EncodeMediaGui
             {
                 string path = (string)lv.SelectedItems[0].Tag;
                 cmbQuality.SelectedIndex = QualityOf(path);
+                cmbResolution.SelectedIndex = ResOf(path);
                 if (QualityOf(path) == AvgBitrate) { bitrateKbps = KbpsOf(path); txtKbps.Text = bitrateKbps.ToString(); }
             }
             finally { syncingQuality = false; }
@@ -2077,9 +2769,11 @@ namespace EncodeMediaGui
         // ---- reading the tracks of the files in the background (one file at a time)
         private void QueueProbe(string path)
         {
+            int title;
+            fileTitle.TryGetValue(path, out title);
             lock (probeQueue)
             {
-                probeQueue.Enqueue(path);
+                probeQueue.Enqueue(path + "\n" + title);
                 if (probeWorkerRunning) return;
                 probeWorkerRunning = true;
             }
@@ -2098,22 +2792,32 @@ namespace EncodeMediaGui
                     if (probeQueue.Count == 0) { probeWorkerRunning = false; return; }
                     path = probeQueue.Dequeue();
                 }
+                int title = 0;
+                int nl = path.IndexOf('\n');
+                if (nl >= 0) { int.TryParse(path.Substring(nl + 1), out title); path = path.Substring(0, nl); }
                 string error = null;
                 List<AudioTrack> audio = new List<AudioTrack>();
                 List<SubTrack> subs = new List<SubTrack>();
-                try { ProbeTracks(path, out error, audio, subs); }
+                List<DiscTitle> titles = new List<DiscTitle>();
+                try { ProbeTracks(path, title, out error, audio, subs, titles); }
                 catch (Exception ex) { error = ex.Message; }
                 string p = path;
                 string err = error;
-                try { BeginInvoke(new MethodInvoker(delegate { ApplyProbe(p, audio, subs, err); })); }
+                try { BeginInvoke(new MethodInvoker(delegate { ApplyProbe(p, audio, subs, titles, err); })); }
                 catch { }
             }
         }
 
-        private void ApplyProbe(string path, List<AudioTrack> audio, List<SubTrack> subs, string error)
+        private void ApplyProbe(string path, List<AudioTrack> audio, List<SubTrack> subs, List<DiscTitle> titles, string error)
         {
             FileTracks ft;
             if (!tracks.TryGetValue(path, out ft)) return; // removed from the list meanwhile
+            if (titles.Count > 0)
+            {
+                ft.Titles = titles;
+                DiscTitle cur = CurrentTitle(path, ft);
+                if (cur != null && cur.Bytes > 0 && ft.Item != null) { ft.Item.SubItems[1].Text = FormatSize(cur.Bytes); UpdateTotals(); }
+            }
             if (error != null)
             {
                 ft.State = 2;
@@ -2124,6 +2828,9 @@ namespace EncodeMediaGui
                 ft.State = 1;
                 ft.Audio = audio;
                 ft.Subs = subs;
+                // Settings: tick every audio / subtitle track of new movies (nothing is ticked otherwise)
+                foreach (AudioTrack a in audio) a.Keep = defTickAudio;
+                foreach (SubTrack s in subs) s.Keep = defTickSubs;
             }
             RefreshRow(ft);
             if (lv.SelectedItems.Count == 1 && ft.Item == lv.SelectedItems[0]) ShowTracks();
@@ -2139,12 +2846,13 @@ namespace EncodeMediaGui
         }
 
         // Asks Encode-Media.ps1 for the audio and subtitle tracks of one file (it knows where ffprobe is).
-        private void ProbeTracks(string path, out string error, List<AudioTrack> audio, List<SubTrack> subs)
+        private void ProbeTracks(string path, int title, out string error, List<AudioTrack> audio, List<SubTrack> subs, List<DiscTitle> titles)
         {
             error = null;
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = "powershell.exe";
-            psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File " + Quote(ScriptPath()) + " -ListAudio -InputFile " + Quote(path);
+            psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File " + Quote(ScriptPath()) + " -ListAudio -InputFile " + Quote(path) +
+                (title > 0 ? " -DiscTitle " + title : "");
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true;
@@ -2159,7 +2867,7 @@ namespace EncodeMediaGui
                 p.Start();
                 p.BeginErrorReadLine();
                 output = p.StandardOutput.ReadToEnd();
-                if (!p.WaitForExit(60000))
+                if (!p.WaitForExit(180000))
                 {
                     try { p.Kill(); } catch { }
                     error = "timed out";
@@ -2170,6 +2878,17 @@ namespace EncodeMediaGui
             {
                 string[] f = raw.Split(new char[] { '|' });
                 if (f[0] == "ERROR") { error = f.Length > 1 ? f[1] : "unknown error"; return; }
+                if (f[0] == "TITLE" && f.Length >= 6)
+                {
+                    DiscTitle d = new DiscTitle();
+                    int.TryParse(f[1], out d.Number);
+                    d.Label = f[2];
+                    int.TryParse(f[3], out d.Seconds);
+                    long.TryParse(f[4], out d.Bytes);
+                    d.Main = f[5] == "1";
+                    titles.Add(d);
+                    continue;
+                }
                 if (f[0] == "TRACK" && f.Length >= 7)
                 {
                     AudioTrack t = new AudioTrack();
@@ -2384,6 +3103,347 @@ namespace EncodeMediaGui
             }
         }
 
+        // ------------------------------------------------------------------ Settings window: the defaults
+        // Used when the app starts (quality, resolution, what to keep, save location, log) and when movies are added
+        // (which tracks are ticked). Changes in the main window apply to that session only.
+        private bool defTickAudio, defTickSubs, defAlwaysLog, defReplace, defRecycle = true, defUpdateCheck;
+        private int defQuality = 2, defKbps = 9000, defRes;
+        private bool defKeepTags, defKeepChapters, defKeepCover, defKeepNames;
+        private string defOutput = "";
+        private bool haveDefaults;
+
+        private void ShowSettings()
+        {
+            Form dlg = new Form();
+            dlg.Text = "Settings";
+            dlg.Font = Font;
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+            dlg.MaximizeBox = false;
+            dlg.MinimizeBox = false;
+            dlg.ShowInTaskbar = false;
+            dlg.ShowIcon = false;
+            dlg.StartPosition = FormStartPosition.CenterParent;
+            dlg.AutoScaleMode = AutoScaleMode.None;
+            dlg.BackColor = T.Back;
+            dlg.Padding = new Padding(S(14));
+
+            TableLayoutPanel outer = Grid(1, 2);
+            outer.Dock = DockStyle.Fill;
+            outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            dlg.Controls.Add(outer);
+
+            Card card = new Card();
+            card.Dock = DockStyle.Fill;
+            card.Margin = new Padding(0);
+            card.AutoScroll = true;
+            outer.Controls.Add(card, 0, 0);
+
+            TableLayoutPanel g = Grid(1, 0);
+            g.Dock = DockStyle.Top;
+            g.AutoSize = true;
+            g.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            card.Controls.Add(g);
+
+            Label title = CardTitle("Defaults");
+            g.Controls.Add(title);
+            Label intro = new Label();
+            intro.Text = "Used when the app starts and when you add movies. Changes made in the main window apply until you close it.";
+            intro.Tag = "muted";
+            intro.AutoSize = true;
+            intro.MaximumSize = new Size(S(400), 0);
+            intro.Margin = new Padding(0, S(4), 0, 0);
+            g.Controls.Add(intro);
+
+            g.Controls.Add(SectionLabel("Tracks of new movies"));
+            ToggleSwitch tAudio = Toggle("Tick all audio tracks");
+            ToggleSwitch tSubs = Toggle("Tick all subtitle tracks");
+            tAudio.Checked = defTickAudio;
+            tSubs.Checked = defTickSubs;
+            g.Controls.Add(tAudio);
+            g.Controls.Add(tSubs);
+
+            g.Controls.Add(SectionLabel("Quality"));
+            ChoiceList q = new ChoiceList();
+            q.SetItems(new string[] { "Low", "Medium", "High", "Very high", "Average bitrate" },
+                new string[] { "2–3 Mbps", "3–5 Mbps", "5–8 Mbps", "8–10 Mbps", "your kbps" });
+            q.SelectedIndex = defQuality;
+            q.Dock = DockStyle.Fill;
+            q.Margin = new Padding(0);
+            g.Controls.Add(q);
+            FieldBox kb = new FieldBox();
+            kb.Dock = DockStyle.Fill;
+            kb.Height = S(38);
+            kb.Margin = new Padding(0, S(6), 0, 0);
+            kb.Padding = new Padding(S(10), S(4), S(10), S(4));
+            TableLayoutPanel kg = Grid(2, 1);
+            kg.Dock = DockStyle.Fill;
+            kg.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            kg.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            kg.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            TextBox tk = new TextBox();
+            tk.BorderStyle = BorderStyle.None;
+            tk.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            tk.Margin = new Padding(0);
+            tk.MaxLength = 5;
+            tk.Text = defKbps.ToString();
+            tk.KeyPress += delegate(object s, KeyPressEventArgs e) { if (!char.IsDigit(e.KeyChar) && !char.IsControl(e.KeyChar)) e.Handled = true; };
+            Label unit = new Label();
+            unit.Text = "kbps video";
+            unit.Tag = "muted";
+            unit.AutoSize = true;
+            unit.Anchor = AnchorStyles.Right;
+            unit.Margin = new Padding(S(6), 0, 0, 0);
+            kg.Controls.Add(tk, 0, 0);
+            kg.Controls.Add(unit, 1, 0);
+            kb.Controls.Add(kg);
+            kb.Visible = defQuality == AvgBitrate;
+            q.SelectedIndexChanged += delegate { kb.Visible = q.SelectedIndex == AvgBitrate; };
+            g.Controls.Add(kb);
+
+            g.Controls.Add(SectionLabel("Resolution"));
+            ChoiceList r = new ChoiceList();
+            r.Segmented = true;
+            r.SetItems(new string[] { "1080p", "720p" }, null);
+            r.SelectedIndex = defRes;
+            r.Dock = DockStyle.Fill;
+            r.Margin = new Padding(0);
+            g.Controls.Add(r);
+
+            g.Controls.Add(SectionLabel("Encoder"));
+            ChoiceList enc = new ChoiceList();
+            enc.Segmented = true;
+            enc.SetItems(EncoderNames, null);
+            enc.SelectedIndex = defEncoder;
+            enc.Dock = DockStyle.Fill;
+            enc.Margin = new Padding(0);
+            g.Controls.Add(enc);
+            Label encHint = new Label();
+            encHint.Text = "Auto: NVIDIA if it works, else Intel Quick Sync, else the CPU. CPU (x265) works on any PC but is many times slower.";
+            encHint.Tag = "faint";
+            encHint.AutoSize = true;
+            encHint.MaximumSize = new Size(S(400), 0);
+            encHint.Margin = new Padding(0, S(4), 0, 0);
+            g.Controls.Add(encHint);
+
+            g.Controls.Add(SectionLabel("Keep from the original"));
+            ToggleSwitch kTags = Toggle("Tags");
+            ToggleSwitch kChapters = Toggle("Chapters");
+            ToggleSwitch kCover = Toggle("Cover art and attachments");
+            ToggleSwitch kNames = Toggle("Track names");
+            kTags.Checked = defKeepTags;
+            kChapters.Checked = defKeepChapters;
+            kCover.Checked = defKeepCover;
+            kNames.Checked = defKeepNames;
+            g.Controls.Add(kTags);
+            g.Controls.Add(kChapters);
+            g.Controls.Add(kCover);
+            g.Controls.Add(kNames);
+
+            g.Controls.Add(SectionLabel("Save to"));
+            FieldBox of = new FieldBox();
+            of.Dock = DockStyle.Fill;
+            of.Height = S(38);
+            of.Margin = new Padding(0);
+            of.Padding = new Padding(S(10), S(4), S(4), S(4));
+            TableLayoutPanel ofg = Grid(2, 1);
+            ofg.Dock = DockStyle.Fill;
+            ofg.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            ofg.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            ofg.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            TextBox tOut = new TextBox();
+            tOut.BorderStyle = BorderStyle.None;
+            tOut.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            tOut.Margin = new Padding(0, 0, S(4), 0);
+            tOut.Text = defOutput;
+            FlatBtn bOut = Btn("Change", null, BtnKind.Ghost);
+            bOut.Height = S(28);
+            bOut.Margin = new Padding(0);
+            bOut.Anchor = AnchorStyles.Right;
+            bOut.Click += delegate
+            {
+                using (FolderBrowserDialog fb = new FolderBrowserDialog())
+                {
+                    fb.Description = "Choose the default folder for the encoded files.";
+                    fb.ShowNewFolderButton = true;
+                    if (tOut.Text.Trim().Length > 0 && Directory.Exists(tOut.Text.Trim())) fb.SelectedPath = tOut.Text.Trim();
+                    if (fb.ShowDialog(dlg) == DialogResult.OK) tOut.Text = fb.SelectedPath;
+                }
+            };
+            ofg.Controls.Add(tOut, 0, 0);
+            ofg.Controls.Add(bOut, 1, 0);
+            of.Controls.Add(ofg);
+            g.Controls.Add(of);
+            Label outHint = new Label();
+            outHint.Text = "Leave empty to start with the folder you used last.";
+            outHint.Tag = "faint";
+            outHint.AutoSize = true;
+            outHint.Margin = new Padding(0, S(4), 0, 0);
+            g.Controls.Add(outHint);
+
+            g.Controls.Add(SectionLabel("Original files"));
+            ToggleSwitch tReplace = Toggle("Replace the original files");
+            tReplace.Danger = true;
+            tReplace.Checked = defReplace;
+            g.Controls.Add(tReplace);
+            Label repHint = new Label();
+            repHint.Text = "After each encode is verified (same video length), the result is saved where the original is and the original is deleted permanently. This also turns on Delete the source files. Blu-ray / DVD folders are never replaced.";
+            repHint.Tag = "faint";
+            repHint.AutoSize = true;
+            repHint.MaximumSize = new Size(S(400), 0);
+            repHint.Margin = new Padding(0, 0, 0, S(4));
+            g.Controls.Add(repHint);
+            ToggleSwitch tRecycle = Toggle("Send removed originals to the Recycle Bin");
+            tRecycle.Checked = defRecycle;
+            g.Controls.Add(tRecycle);
+            Label recHint = new Label();
+            recHint.Text = "For Delete and Replace. Where the Recycle Bin can't take a file (network or USB drives, Recycle Bin switched off or too small), the original is kept instead. Off = deleted permanently.";
+            recHint.Tag = "faint";
+            recHint.AutoSize = true;
+            recHint.MaximumSize = new Size(S(400), 0);
+            recHint.Margin = new Padding(0, 0, 0, S(4));
+            g.Controls.Add(recHint);
+
+            g.Controls.Add(SectionLabel("Updates"));
+            ToggleSwitch tUpd = Toggle("Check for updates when the app starts");
+            tUpd.Checked = defUpdateCheck;
+            g.Controls.Add(tUpd);
+            FlatBtn bCheck = SmallBtn("Check now");
+            bCheck.Margin = new Padding(0, S(2), 0, 0);
+            bCheck.Click += delegate { CheckForUpdates(true); };
+            g.Controls.Add(bCheck);
+            Label updHint = new Label();
+            updHint.Text = "Asks github.com for the number of the latest version. Nothing else is sent, and nothing is downloaded or installed by itself.";
+            updHint.Tag = "faint";
+            updHint.AutoSize = true;
+            updHint.MaximumSize = new Size(S(400), 0);
+            updHint.Margin = new Padding(0, S(4), 0, S(4));
+            g.Controls.Add(updHint);
+
+            g.Controls.Add(SectionLabel("Log"));
+            ToggleSwitch tLog = Toggle("Always show the log");
+            tLog.Checked = defAlwaysLog;
+            g.Controls.Add(tLog);
+
+            FlowLayoutPanel buttons = new FlowLayoutPanel();
+            buttons.FlowDirection = FlowDirection.RightToLeft;
+            buttons.AutoSize = true;
+            buttons.Dock = DockStyle.Fill;
+            buttons.WrapContents = false;
+            buttons.Margin = new Padding(0, S(12), 0, 0);
+            FlatBtn bSave = Btn("Save", null, BtnKind.Primary);
+            bSave.Size = new Size(Math.Max(bSave.Width, S(96)), S(36));
+            bSave.Margin = new Padding(S(8), 0, 0, 0);
+            FlatBtn bCancel = Btn("Cancel", null, BtnKind.Secondary);
+            bCancel.Size = new Size(Math.Max(bCancel.Width, S(96)), S(36));
+            bCancel.Margin = new Padding(0);
+            bCancel.Click += delegate { dlg.DialogResult = DialogResult.Cancel; };
+            bSave.Click += delegate
+            {
+                int k = defKbps;
+                if (q.SelectedIndex == AvgBitrate && (!int.TryParse(tk.Text.Trim(), out k) || k < 500 || k > 80000))
+                {
+                    MessageBox.Show(dlg, "Type an average bitrate between 500 and 80000 kbps.", "Settings", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    tk.Focus();
+                    return;
+                }
+                string od = tOut.Text.Trim().Trim(new char[] { '"' });
+                if (od.Length > 0)
+                {
+                    try { od = Path.GetFullPath(od); }
+                    catch
+                    {
+                        MessageBox.Show(dlg, "The save location is not a valid folder path.", "Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                }
+                defTickAudio = tAudio.Checked;
+                defTickSubs = tSubs.Checked;
+                defQuality = Math.Max(0, q.SelectedIndex);
+                if (int.TryParse(tk.Text.Trim(), out k) && k >= 500 && k <= 80000) defKbps = k;
+                defRes = Math.Max(0, r.SelectedIndex);
+                defEncoder = Math.Max(0, enc.SelectedIndex);
+                defKeepTags = kTags.Checked;
+                defKeepChapters = kChapters.Checked;
+                defKeepCover = kCover.Checked;
+                defKeepNames = kNames.Checked;
+                defOutput = od;
+                defAlwaysLog = tLog.Checked;
+                defReplace = tReplace.Checked;
+                defRecycle = tRecycle.Checked;
+                defUpdateCheck = tUpd.Checked;
+                dlg.DialogResult = DialogResult.OK;
+            };
+            buttons.Controls.Add(bSave);
+            buttons.Controls.Add(bCancel);
+            outer.Controls.Add(buttons, 0, 1);
+            dlg.AcceptButton = null;
+            dlg.CancelButton = bCancel;
+
+            // tall enough for everything (no scrolling) unless the screen is smaller
+            int contentH = g.GetPreferredSize(new Size(S(470) - S(28) - card.Padding.Horizontal, 0)).Height;
+            int wantH = contentH + card.Padding.Vertical + dlg.Padding.Vertical + S(36) + S(12) + S(8);
+            dlg.ClientSize = new Size(S(470), Math.Min(wantH, Screen.FromControl(this).WorkingArea.Height - S(60)));
+            StyleTree(dlg, T.Back);
+            dlg.HandleCreated += delegate
+            {
+                try
+                {
+                    int on = dark ? 1 : 0;
+                    if (DwmSetWindowAttribute(dlg.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(dlg.Handle, 19, ref on, 4);
+                    int caption = T.Back.R | (T.Back.G << 8) | (T.Back.B << 16);
+                    DwmSetWindowAttribute(dlg.Handle, 35, ref caption, 4);
+                    SetWindowTheme(card.Handle, dark ? "DarkMode_Explorer" : "Explorer", null);
+                }
+                catch { }
+            };
+            using (dlg)
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            }
+            SaveSettings();
+            ApplyDefaults(false);
+            SetStatus("Settings saved. They apply to movies you add from now on, and every time the app starts.", false);
+        }
+
+        // Puts the defaults into the main window. At start-up everything; after Save in Settings the parts that
+        // can't change the movies already in the list: quality and resolution for new movies, and (when no encode
+        // is running) the "remove" switches and the save location.
+        private void ApplyDefaults(bool startup)
+        {
+            bool wasLoading = loadingSettings;
+            loadingSettings = true;
+            syncingQuality = true;
+            try
+            {
+                defaultQuality = defQuality;
+                bitrateKbps = defKbps;
+                txtKbps.Text = defKbps.ToString();
+                if (startup || lv.SelectedItems.Count == 0)
+                {
+                    cmbQuality.SelectedIndex = defQuality;
+                    kbpsBox.Visible = defQuality == AvgBitrate;
+                    cmbResolution.SelectedIndex = defRes;
+                }
+                if (!IsRunning())
+                {
+                    chkTags.Checked = !defKeepTags;
+                    chkChapters.Checked = !defKeepChapters;
+                    chkCover.Checked = !defKeepCover;
+                    chkNames.Checked = !defKeepNames;
+                    if (defOutput.Length > 0) txtOut.Text = defOutput;
+                    if (chkReplace.Checked != defReplace) chkReplace.Checked = defReplace;
+                    cmbEncoder.SelectedIndex = defEncoder;
+                }
+                if (delHint != null)
+                {
+                    delHint.Text = DeleteHint();
+                }
+            }
+            finally { syncingQuality = false; loadingSettings = wasLoading; }
+            if (defAlwaysLog) ShowLog(true);
+        }
+
         // ------------------------------------------------------------------ settings (output folder, quality, theme, last folder)
         private static string SettingsFile()
         {
@@ -2414,6 +3474,7 @@ namespace EncodeMediaGui
                     {
                         // presets by name; settings from before 1.4 stored a number, which is ignored (High is used)
                         if (val == "Balanced") val = "Medium";      // renamed in 1.9
+                        if (val == "Extreme") val = "VeryHigh";     // removed in 2.6
                         int idx = Array.IndexOf(QualityKeys, val);
                         if (val == "Bitrate") idx = AvgBitrate;
                         if (idx >= 0) { defaultQuality = idx; cmbQuality.SelectedIndex = idx; }
@@ -2428,7 +3489,40 @@ namespace EncodeMediaGui
                         int idx = Array.IndexOf(ResolutionKeys, val);
                         if (idx >= 0) cmbResolution.SelectedIndex = idx;
                     }
+                    // the defaults from the Settings window
+                    else if (key == "DefTickAudio") defTickAudio = val == "1";
+                    else if (key == "DefTickSubs") defTickSubs = val == "1";
+                    else if (key == "DefQuality")
+                    {
+                        int idx = val == "Bitrate" ? AvgBitrate : Array.IndexOf(QualityKeys, val);
+                        if (idx >= 0) { defQuality = idx; haveDefaults = true; }
+                    }
+                    else if (key == "DefBitrate") { int k; if (int.TryParse(val, out k) && k >= 500 && k <= 80000) defKbps = k; }
+                    else if (key == "DefResolution") { int idx = Array.IndexOf(ResolutionKeys, val); if (idx >= 0) defRes = idx; }
+                    else if (key == "DefKeepTags") defKeepTags = val == "1";
+                    else if (key == "DefKeepChapters") defKeepChapters = val == "1";
+                    else if (key == "DefKeepCover") defKeepCover = val == "1";
+                    else if (key == "DefKeepTrackNames") defKeepNames = val == "1";
+                    else if (key == "DefOutputFolder") defOutput = val;
+                    else if (key == "AlwaysShowLog") defAlwaysLog = val == "1";
+                    else if (key == "DefReplace") defReplace = val == "1";
+                    else if (key == "DefEncoder") { int idx = Array.IndexOf(EncoderKeys, val); if (idx >= 0) defEncoder = idx; }
+                    else if (key == "RecycleSource") defRecycle = val != "0";
+                    else if (key == "CheckUpdates") defUpdateCheck = val == "1";
                 }
+                // settings from before the Settings window: the last choices become the defaults
+                if (!haveDefaults)
+                {
+                    defQuality = defaultQuality;
+                    defKbps = bitrateKbps;
+                    defRes = Math.Max(0, cmbResolution.SelectedIndex);
+                    defKeepTags = !chkTags.Checked;
+                    defKeepChapters = !chkChapters.Checked;
+                    defKeepCover = !chkCover.Checked;
+                    defKeepNames = !chkNames.Checked;
+                    haveDefaults = true;
+                }
+                ApplyDefaults(true);
             }
             catch { }
             finally { loadingSettings = false; }
@@ -2451,7 +3545,22 @@ namespace EncodeMediaGui
                     "RemoveChapters=" + (chkChapters.Checked ? "1" : "0"),
                     "RemoveCover=" + (chkCover.Checked ? "1" : "0"),
                     "RemoveTrackNames=" + (chkNames.Checked ? "1" : "0"),
-                    "LastInputDir=" + lastInputDir
+                    "LastInputDir=" + lastInputDir,
+                    "DefTickAudio=" + (defTickAudio ? "1" : "0"),
+                    "DefTickSubs=" + (defTickSubs ? "1" : "0"),
+                    "DefQuality=" + (defQuality == AvgBitrate ? "Bitrate" : QualityKeys[defQuality]),
+                    "DefBitrate=" + defKbps,
+                    "DefResolution=" + ResolutionKeys[defRes],
+                    "DefKeepTags=" + (defKeepTags ? "1" : "0"),
+                    "DefKeepChapters=" + (defKeepChapters ? "1" : "0"),
+                    "DefKeepCover=" + (defKeepCover ? "1" : "0"),
+                    "DefKeepTrackNames=" + (defKeepNames ? "1" : "0"),
+                    "DefOutputFolder=" + defOutput,
+                    "AlwaysShowLog=" + (defAlwaysLog ? "1" : "0"),
+                    "DefReplace=" + (defReplace ? "1" : "0"),
+                    "DefEncoder=" + EncoderKeys[defEncoder],
+                    "RecycleSource=" + (defRecycle ? "1" : "0"),
+                    "CheckUpdates=" + (defUpdateCheck ? "1" : "0")
                 };
                 File.WriteAllLines(file, lines, Encoding.UTF8);
             }
@@ -2521,6 +3630,7 @@ namespace EncodeMediaGui
     // Segoe Fluent Icons (Windows 11) / Segoe MDL2 Assets (Windows 10) share these code points.
     internal static class Glyph
     {
+        public const string Settings = "";
         public const string Add = "", NewFolder = "", Delete = "", Folder = "", Document = "";
         public const string Moon = "", Sun = "", Play = "", Stop = "", Switch = "";
         public const string ChevronUp = "", ChevronDown = "";

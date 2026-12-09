@@ -65,9 +65,8 @@ Release steps: bump the version in `src\EncodeMedia.cs`, push, tag `vX.Y.Z` and 
   | Medium | 3-5 Mbps | 23 / 25 |
   | High (default) | 5-8 Mbps | 21 / 23 |
   | Very High | 8-10 Mbps | 19 / 21 |
-  | Extreme | 10-15 Mbps | 17 / 19 |
 
-  The range is never set above 90% of the source's own video bitrate (a 5.4 Mbps source on Extreme is aimed at 3.6-4.8 Mbps), since a higher bitrate than the source only makes the file bigger. "Balanced" from earlier versions is read as Medium.
+  The range is never set above 90% of the source's own video bitrate (a 5.4 Mbps source on Very High is aimed at 3.7-4.9 Mbps), since a higher bitrate than the source only makes the file bigger. "Balanced" from earlier versions is read as Medium, and "Extreme" (10-15 Mbps, removed in 2.6) as Very High.
 
   Before each encode, 8 samples of 15 s spread over the film are encoded and the quality number (QSV `global_quality`, NVENC `cq`) is adjusted until the predicted video bitrate is inside the range (up to 4 tries, about 1-2 minutes). The whole film is then encoded at that constant quality, so the result lands in or close to the range. The range is for the video only; kept audio tracks add to the file (TrueHD Atmos can add 3-6 Mbps). Settings: `$QualityPresets`, `$QualityLimits`, `$SampleCount` in the script.
 - **Average bitrate** (last item in the quality list, like HandBrake's "Avg Bitrate"): type a video bitrate in kbps (500-80000) and the whole film is encoded to that average, with no sampling. VBR with peaks up to 2x the target (QSV `-b:v/-maxrate/-bufsize`; NVENC VBR with multipass). File size is predictable, but quality varies with the film: easy scenes get more than they need, grainy or dark ones may get too little. On the command line: `-Quality 9000k`. Remembered as `Bitrate=` in settings.ini.
