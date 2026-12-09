@@ -1,5 +1,5 @@
 // EncodeMedia - a small Windows front end for Encode-Media.ps1.
-// Pick the video files, pick the output folder, choose quality and encoder, press Start.
+// Pick the video files, pick the output folder, choose quality and encoder, press Encode.
 // The encoding itself is done by Encode-Media.ps1, which must sit in the same folder as EncodeMedia.exe.
 //
 // Written in C# 5 so the compiler that ships with Windows can build it (see Build-Exe.bat).
@@ -25,8 +25,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("cVa Encoder for Plex")]
 [assembly: AssemblyCompany("cVa Encoder for Plex")]
 [assembly: AssemblyCopyright("Copyright (c) 2026")]
-[assembly: AssemblyVersion("2.6.0.0")]
-[assembly: AssemblyFileVersion("2.6.0.0")]
+[assembly: AssemblyVersion("2.7.0.0")]
+[assembly: AssemblyFileVersion("2.7.0.0")]
 
 namespace EncodeMediaGui
 {
@@ -177,56 +177,54 @@ namespace EncodeMediaGui
             else if (txtOut.Text.Trim().Length == 0)
                 SetStatus("First choose where to save the encoded files (Save to → Change). It's remembered for next time.", false);
             else
-                SetStatus("Add files or drop them on the queue, pick the tracks to keep, then press Start.", false);
+                SetStatus("Add movies or drop them on the list, tick the tracks to keep, then press Encode.", false);
         }
 
         private int S(int v) { return (int)Math.Round(v * scale); }
 
         // ------------------------------------------------------------------ layout
-        // Header bar, then the body (queue + tracks on the left, settings on the right), the log (hidden until asked
-        // for) and the footer with the progress and the Start / Cancel buttons.
+        // A header with the size summary, the movies (left) beside the "Encode with" pane (right), the tracks of the
+        // selected movie across the full width, and the footer with the progress and the Encode / Cancel buttons.
+        // The log has its own window (Show log), so the main window never changes size.
         private TableLayoutPanel root;
         private Card logCard;
         private FlatBtn btnTheme, btnLog;
-        private Label lblEmpty, lblTracksFile;
+        private Label lblEmpty, lblTracksFile, lblAudioCount, lblSubsCount;
+        private SummaryLine lblSummary;
         private readonly ToolTip tips = new ToolTip();
-        private const int LogRow = 2;
 
         private void BuildLayout()
         {
             root = Grid(1, 4);
             root.Dock = DockStyle.Fill;
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(64)));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(92)));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(128)));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(212)));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(78)));
             Controls.Add(root);
+            // the tracks take about a quarter of the height, so a small window keeps room for the movies
+            root.Resize += delegate
+            {
+                float h = Math.Max(S(184), Math.Min(S(212), root.Height * 26 / 100));
+                if (Math.Abs(root.RowStyles[2].Height - h) >= 1) root.RowStyles[2].Height = h;
+            };
 
             root.Controls.Add(BuildHeader(), 0, 0);
 
             TableLayoutPanel body = Grid(2, 1);
             body.Dock = DockStyle.Fill;
-            body.Padding = new Padding(S(14), S(14), S(14), S(12));
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(296)));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(320)));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            root.Controls.Add(body, 0, 1);
-
-            TableLayoutPanel left = Grid(1, 2);
-            left.Dock = DockStyle.Fill;
-            left.Margin = new Padding(0, 0, S(12), 0);
-            left.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
-            left.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
-            left.Controls.Add(BuildQueueCard(), 0, 0);
-            left.Controls.Add(BuildTracksCard(), 0, 1);
-            body.Controls.Add(left, 0, 0);
+            body.Controls.Add(BuildQueueCard(), 0, 0);
             body.Controls.Add(BuildSettingsCard(), 1, 0);
+            root.Controls.Add(body, 0, 1);
+            root.Controls.Add(BuildTracksCard(), 0, 2);
 
             logCard = new Card();
             logCard.Dock = DockStyle.Fill;
-            logCard.Margin = new Padding(S(14), 0, S(14), S(12));
+            logCard.Margin = new Padding(0);
             logCard.Padding = new Padding(S(12), S(10), S(4), S(6));
-            logCard.Visible = false;
             txtLog = new TextBox();
             txtLog.Multiline = true;
             txtLog.ReadOnly = true;
@@ -236,78 +234,73 @@ namespace EncodeMediaGui
             txtLog.Dock = DockStyle.Fill;
             txtLog.Font = new Font("Consolas", 8.5f);
             logCard.Controls.Add(txtLog);
-            root.Controls.Add(logCard, 0, LogRow);
+            BuildLogWindow();
 
             root.Controls.Add(BuildFooter(), 0, 3);
             AcceptButton = null;
-            FitFolderColumn();
+            FitRowColumns();
         }
 
         private Control BuildHeader()
         {
             Bar header = new Bar();
+            header.UseBack = true;
             header.BorderBottom = true;
             header.Dock = DockStyle.Fill;
             header.Margin = new Padding(0);
-            header.Padding = new Padding(S(16), 0, S(12), 0);
+            header.Padding = new Padding(S(28), S(14), S(18), S(10));
 
-            TableLayoutPanel g = Grid(3, 1);
+            TableLayoutPanel g = Grid(2, 2);
             g.Dock = DockStyle.Fill;
-            g.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(46)));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             g.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             header.Controls.Add(g);
 
-            PictureBox logo = new PictureBox();
-            logo.Size = new Size(S(34), S(34));
-            logo.SizeMode = PictureBoxSizeMode.Zoom;
-            logo.Anchor = AnchorStyles.Left;
-            logo.Margin = new Padding(0);
-            try { if (Icon != null) logo.Image = new Icon(Icon, S(48), S(48)).ToBitmap(); } catch { }
-            g.Controls.Add(logo, 0, 0);
+            Label app = new Label();
+            app.Text = "HEVC 10-bit for Plex, version " + Program.VersionText();
+            app.AutoSize = true;
+            app.Tag = "muted";
+            app.Margin = new Padding(0);
+            g.Controls.Add(app, 0, 0);
 
-            TableLayoutPanel titles = Grid(1, 2);
-            titles.AutoSize = true;
-            titles.Anchor = AnchorStyles.Left;
-            Label title = new Label();
-            title.Text = "cVa Encoder for Plex";
-            title.AutoSize = true;
-            title.Font = new Font(UiFontSemibold, 12f);
-            title.Margin = new Padding(0);
-            Label sub = new Label();
-            sub.Text = "Version " + Program.VersionText() + "  ·  HEVC 10-bit  ·  NVIDIA, Intel Quick Sync or CPU";
-            sub.AutoSize = true;
-            sub.Tag = "muted";
-            sub.Margin = new Padding(S(1), S(1), 0, 0);
-            titles.Controls.Add(title, 0, 0);
-            titles.Controls.Add(sub, 0, 1);
-            g.Controls.Add(titles, 1, 0);
+            // the big line: how much there is and how much it will be after encoding (or what was saved)
+            lblSummary = new SummaryLine();
+            lblSummary.Dock = DockStyle.Fill;
+            lblSummary.Margin = new Padding(0, S(2), S(16), 0);
+            tips.SetToolTip(lblSummary, "Sizes after encoding are estimates from the quality and each film's length; finished movies show their real size.");
+            g.Controls.Add(lblSummary, 0, 1);
 
-            FlowLayoutPanel icons = new FlowLayoutPanel();
-            icons.AutoSize = true;
-            icons.WrapContents = false;
-            icons.Anchor = AnchorStyles.Right;
-            icons.Margin = new Padding(0);
-            btnOpen = IconBtn(Glyph.Folder, "Open the output folder");
-            btnLogs = IconBtn(Glyph.Document, "Open the log folder");
-            btnTheme = IconBtn(Glyph.Moon, "Switch between dark and light");
-            FlatBtn btnSettings = IconBtn(Glyph.Settings, "Settings: the defaults used when the app starts and when you add movies");
-            btnOpen.Click += delegate { OpenOutput(); };
-            btnLogs.Click += delegate { OpenLogs(); };
-            btnTheme.Click += delegate { chkDark.Checked = !chkDark.Checked; };
-            btnSettings.Click += delegate { ShowSettings(); };
+            FlowLayoutPanel links = new FlowLayoutPanel();
+            links.AutoSize = true;
+            links.WrapContents = false;
+            links.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            links.Margin = new Padding(0);
             btnUpdate = Btn("Update available", null, BtnKind.Primary);
-            btnUpdate.Height = S(32);
+            btnUpdate.Height = S(30);
             btnUpdate.Margin = new Padding(0, S(2), S(10), 0);
             btnUpdate.Visible = false;
             btnUpdate.Click += delegate { OpenUpdatePage(); };
-            icons.Controls.Add(btnUpdate);
-            icons.Controls.Add(btnOpen);
-            icons.Controls.Add(btnLogs);
-            icons.Controls.Add(btnTheme);
-            icons.Controls.Add(btnSettings);
-            g.Controls.Add(icons, 2, 0);
+            btnOpen = LinkBtn("Output folder", "Open the output folder");
+            btnLogs = LinkBtn("Logs", "Open the log folder");
+            btnLog = LinkBtn("Show log", "Show what the encoder is doing, in its own window");
+            FlatBtn btnSettings = LinkBtn("Settings", "Settings: the defaults used when the app starts and when you add movies");
+            btnTheme = IconBtn(Glyph.Moon, "Switch between dark and light");
+            btnTheme.Size = new Size(S(32), S(32));
+            btnOpen.Click += delegate { OpenOutput(); };
+            btnLogs.Click += delegate { OpenLogs(); };
+            btnLog.Click += delegate { ShowLog(!logWin.Visible); };
+            btnSettings.Click += delegate { ShowSettings(); };
+            btnTheme.Click += delegate { chkDark.Checked = !chkDark.Checked; };
+            links.Controls.Add(btnUpdate);
+            links.Controls.Add(btnOpen);
+            links.Controls.Add(btnLogs);
+            links.Controls.Add(btnLog);
+            links.Controls.Add(btnSettings);
+            links.Controls.Add(btnTheme);
+            g.Controls.Add(links, 1, 0);
+            g.SetRowSpan(links, 2);
 
             // the theme is still kept in a check box (not shown) so the settings code stays the same
             chkDark = new CheckBox();
@@ -318,9 +311,10 @@ namespace EncodeMediaGui
 
         private Control BuildQueueCard()
         {
-            Card card = new Card();
+            Bar card = new Bar();
+            card.UseBack = true;
             card.Dock = DockStyle.Fill;
-            card.Margin = new Padding(0, 0, 0, S(12));
+            card.Margin = new Padding(0);
 
             TableLayoutPanel g = Grid(1, 2);
             g.Dock = DockStyle.Fill;
@@ -331,17 +325,17 @@ namespace EncodeMediaGui
             TableLayoutPanel top = Grid(4, 1);
             top.Dock = DockStyle.Fill;
             top.AutoSize = true;
-            top.Margin = new Padding(0, 0, 0, S(8));
+            top.Margin = new Padding(S(28), S(12), S(24), S(10));
             top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            top.Controls.Add(CardTitle("Queue"), 0, 0);
+            top.Controls.Add(CardTitle("Movies"), 0, 0);
             lblTotal = new Label();
             lblTotal.AutoSize = true;
             lblTotal.Tag = "muted";
             lblTotal.Anchor = AnchorStyles.Left;
-            lblTotal.Margin = new Padding(S(6), S(1), 0, 0);
+            lblTotal.Margin = new Padding(S(8), S(1), 0, 0);
             top.Controls.Add(lblTotal, 1, 0);
 
             FlowLayoutPanel tools = new FlowLayoutPanel();
@@ -351,7 +345,7 @@ namespace EncodeMediaGui
             tools.Margin = new Padding(0);
             btnAdd = Btn("Add files", Glyph.Add, BtnKind.Secondary);
             btnAddFolder = Btn("Add folder", Glyph.NewFolder, BtnKind.Secondary);
-            btnRemove = IconBtn(Glyph.Delete, "Remove the selected files from the list (Delete)");
+            btnRemove = IconBtn(Glyph.Delete, "Remove the selected movies from the list (Delete)");
             btnClear = Btn("Clear", null, BtnKind.Ghost);
             tips.SetToolTip(btnClear, "Empty the list");
             btnAdd.Click += delegate { AddFilesDialog(); };
@@ -365,22 +359,21 @@ namespace EncodeMediaGui
             top.Controls.Add(tools, 3, 0);
             g.Controls.Add(top, 0, 0);
 
+            // one row per movie, drawn whole (DrawMovieRow); the other columns only hold data and are 0 wide
             lv = new FlatListView();
             lv.Dock = DockStyle.Fill;
-            lv.View = View.Details;
-            lv.FullRowSelect = true;
-            lv.HideSelection = false;
             lv.MultiSelect = true;
             lv.AllowDrop = true;
             lv.Margin = new Padding(0);
-            lv.Columns.Add("Name", S(206));
-            lv.Columns.Add("Size", S(72), HorizontalAlignment.Right);
-            lv.Columns.Add("Quality", S(150));
-            lv.Columns.Add("Audio", S(70));
-            lv.Columns.Add("Subs", S(62));
-            lv.Columns.Add("Status", S(180));
-            lv.Columns.Add("Folder", S(80));
-            SetupList(lv, 36);
+            lv.HeaderStyle = ColumnHeaderStyle.None;
+            lv.Columns.Add("Name", S(400));
+            lv.Columns.Add("Size", 0);
+            lv.Columns.Add("Quality", 0);
+            lv.Columns.Add("Audio", 0);
+            lv.Columns.Add("Subs", 0);
+            lv.Columns.Add("Status", 0);
+            lv.Columns.Add("Folder", 0);
+            SetupList(lv, 62);
             lv.SelectedIndexChanged += delegate { ShowTracks(); SyncQualityToSelection(); };
             lv.DragEnter += OnDragEnter;
             lv.DragDrop += OnDragDrop;
@@ -388,7 +381,7 @@ namespace EncodeMediaGui
             {
                 if (e.KeyCode == Keys.Delete) RemoveSelected();   // files in the running encode are kept
             };
-            lv.Resize += delegate { FitFolderColumn(); PlaceEmptyLabel(); };
+            lv.Resize += delegate { FitRowColumns(); PlaceEmptyLabel(); };
             g.Controls.Add(lv, 0, 1);
 
             // shown over the empty list
@@ -407,89 +400,89 @@ namespace EncodeMediaGui
 
         private Control BuildTracksCard()
         {
-            Card card = new Card();
+            Bar card = new Bar();
+            card.UseBack = true;
+            card.BorderTop = true;
             card.Dock = DockStyle.Fill;
             card.Margin = new Padding(0);
+            card.Padding = new Padding(S(28), S(12), S(24), S(6));
 
             TableLayoutPanel g = Grid(2, 4);
             g.Dock = DockStyle.Fill;
             g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
             g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             g.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             card.Controls.Add(g);
 
-            FlowLayoutPanel head = new FlowLayoutPanel();
-            head.AutoSize = true;
-            head.WrapContents = false;
-            head.Margin = new Padding(0);
-            head.Controls.Add(CardTitle("Tracks"));
+            // audio: "Audio of <movie>", the title button for discs, "2 of 3 kept", Select all
+            lblAudio = HeadLabel("Audio");
+            lblAudio.Margin = new Padding(0);
             lblTracksFile = new Label();
             lblTracksFile.AutoSize = true;
-            lblTracksFile.Tag = "muted";
-            lblTracksFile.Margin = new Padding(S(6), S(1), 0, 0);
-            head.Controls.Add(lblTracksFile);
+            lblTracksFile.AutoEllipsis = true;
+            lblTracksFile.MaximumSize = new Size(S(300), 0);
+            lblTracksFile.Font = lblAudio.Font;
+            lblTracksFile.Margin = new Padding(0);
+            lblTracksFile.Padding = new Padding(0);
             btnTitle = SmallBtn("Change title");
-            btnTitle.Margin = new Padding(S(10), 0, 0, 0);
+            btnTitle.Margin = new Padding(S(8), 0, 0, 0);
             btnTitle.Visible = false;
             btnTitle.Click += delegate { ChooseTitle(); };
             tips.SetToolTip(btnTitle, "Blu-ray / DVD: choose which title (film, extended cut, extra) to encode");
-            head.Controls.Add(btnTitle);
-            g.Controls.Add(head, 0, 0);
-            g.SetColumnSpan(head, 2);
+            lblAudioCount = CountLabel();
+            btnAllAudio = SmallBtn("Select all");
+            btnAllAudio.Click += delegate { TickAll(lvAudio); };
+            g.Controls.Add(TrackHead(new Control[] { lblAudio, lblTracksFile, btnTitle }, lblAudioCount, btnAllAudio, new Padding(0, 0, S(20), S(4))), 0, 0);
 
-            lblTracks = new Label();
-            lblTracks.AutoSize = false;
-            lblTracks.AutoEllipsis = true;
-            lblTracks.Dock = DockStyle.Fill;
-            lblTracks.Height = S(22);
-            lblTracks.Tag = "muted";
-            lblTracks.Margin = new Padding(0, S(2), 0, S(6));
-            g.Controls.Add(lblTracks, 0, 1);
-            g.SetColumnSpan(lblTracks, 2);
+            lblSubs = HeadLabel("Subtitles");
+            lblSubsCount = CountLabel();
+            btnAllSubs = SmallBtn("Select all");
+            btnAllSubs.Click += delegate { TickAll(lvSubs); };
+            g.Controls.Add(TrackHead(new Control[] { lblSubs }, lblSubsCount, btnAllSubs, new Padding(S(20), 0, 0, S(4))), 1, 0);
 
             lvAudio = new FlatListView();
             lvAudio.CheckBoxes = true;
-            lvAudio.Columns.Add("#", S(52));
-            lvAudio.Columns.Add("Format", S(64));
-            lvAudio.Columns.Add("Ch.", S(48));
-            lvAudio.Columns.Add("Lang", S(56));
-            lvAudio.Columns.Add("Output", S(88));
-            lvAudio.Columns.Add("Title", S(80));
-            SetupList(lvAudio, 30);
+            lvAudio.HeaderStyle = ColumnHeaderStyle.None;
+            lvAudio.Columns.Add("#", S(300));
+            lvAudio.Columns.Add("Format", 0);
+            lvAudio.Columns.Add("Ch.", 0);
+            lvAudio.Columns.Add("Lang", 0);
+            lvAudio.Columns.Add("Output", 0);
+            lvAudio.Columns.Add("Title", 0);
+            SetupList(lvAudio, 32);
+            lvAudio.Dock = DockStyle.Fill;
+            lvAudio.Margin = new Padding(0, 0, S(20), 0);
             lvAudio.ItemCheck += OnTrackCheck;
             lvAudio.ItemChecked += OnAudioChecked;
             lvAudio.SelectedIndexChanged += delegate { UpdateAudioOut(); };
-            lvAudio.Resize += delegate { FitLastColumn(lvAudio); };
-            lblAudio = SectionLabel("Audio tracks");
-            btnAllAudio = SmallBtn("Select all");
-            btnAllAudio.Click += delegate { TickAll(lvAudio); };
-            g.Controls.Add(Stack(HeadRow(lblAudio, btnAllAudio), lvAudio, new Padding(0, 0, S(8), 0)), 0, 2);
+            lvAudio.Resize += delegate { FitRowColumns(); };
+            g.Controls.Add(lvAudio, 0, 1);
 
             lvSubs = new FlatListView();
             lvSubs.CheckBoxes = true;
-            lvSubs.Columns.Add("#", S(52));
-            lvSubs.Columns.Add("Format", S(64));
-            lvSubs.Columns.Add("Lang", S(56));
-            lvSubs.Columns.Add("Flags", S(90));
-            lvSubs.Columns.Add("Title", S(80));
-            SetupList(lvSubs, 30);
+            lvSubs.HeaderStyle = ColumnHeaderStyle.None;
+            lvSubs.Columns.Add("#", S(300));
+            lvSubs.Columns.Add("Format", 0);
+            lvSubs.Columns.Add("Lang", 0);
+            lvSubs.Columns.Add("Flags", 0);
+            lvSubs.Columns.Add("Title", 0);
+            SetupList(lvSubs, 32);
+            lvSubs.Dock = DockStyle.Fill;
+            lvSubs.Margin = new Padding(S(20), 0, 0, 0);
             lvSubs.ItemCheck += OnTrackCheck;
             lvSubs.ItemChecked += OnSubChecked;
-            lvSubs.Resize += delegate { FitLastColumn(lvSubs); };
+            lvSubs.Resize += delegate { FitRowColumns(); };
             lvSubs.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Delete) RemoveSubFiles(); };
-            lblSubs = SectionLabel("Subtitle tracks");
-            btnAllSubs = SmallBtn("Select all");
-            btnAllSubs.Click += delegate { TickAll(lvSubs); };
-            g.Controls.Add(Stack(HeadRow(lblSubs, btnAllSubs), lvSubs, new Padding(S(8), 0, 0, 0)), 1, 2);
+            g.Controls.Add(lvSubs, 1, 1);
 
             // under the audio list: the output of the highlighted audio tracks
             TableLayoutPanel ao = Grid(2, 1);
             ao.AutoSize = true;
             ao.Dock = DockStyle.Fill;
-            ao.Margin = new Padding(0, S(6), S(8), 0);
+            ao.Margin = new Padding(0, S(6), S(20), 0);
             ao.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             ao.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             Label aoLbl = new Label();
@@ -501,82 +494,170 @@ namespace EncodeMediaGui
             cmbAudioOut = new ChoiceList();
             cmbAudioOut.Segmented = true;
             cmbAudioOut.SetItems(AudioOutNames, null);
-            cmbAudioOut.Width = S(240);
+            cmbAudioOut.Width = S(220);
+            cmbAudioOut.Height = S(30);
             cmbAudioOut.Anchor = AnchorStyles.Left;
             cmbAudioOut.Margin = new Padding(0);
             cmbAudioOut.Enabled = false;
             cmbAudioOut.SelectedIndexChanged += delegate { if (!settingAudioOut) SetAudioOut(cmbAudioOut.SelectedIndex); };
+            tips.SetToolTip(cmbAudioOut, "Copy keeps the highlighted tracks as they are; E-AC-3 or AAC converts them (7.1 becomes 5.1). Highlight tracks by clicking their names.");
             ao.Controls.Add(aoLbl, 0, 0);
             ao.Controls.Add(cmbAudioOut, 1, 0);
-            g.Controls.Add(ao, 0, 3);
+            g.Controls.Add(ao, 0, 2);
             // under the subtitle list: add a subtitle file (.srt and others) to the movie
             btnAddSub = Btn("Add subtitle file", Glyph.Add, BtnKind.Ghost);
-            btnAddSub.Margin = new Padding(S(8), S(6), 0, 0);
+            btnAddSub.Tone = 2;
+            btnAddSub.Height = S(30);
+            btnAddSub.Margin = new Padding(S(14), S(6), 0, 0);
             btnAddSub.Anchor = AnchorStyles.Left;
             btnAddSub.Enabled = false;
             btnAddSub.Click += delegate { AddSubtitleFile(); };
-            g.Controls.Add(btnAddSub, 1, 3);
+            g.Controls.Add(btnAddSub, 1, 2);
+
+            lblTracks = new Label();
+            lblTracks.AutoSize = false;
+            lblTracks.AutoEllipsis = true;
+            lblTracks.Dock = DockStyle.Fill;
+            lblTracks.Height = S(20);
+            lblTracks.Tag = "faint";
+            lblTracks.TextAlign = ContentAlignment.MiddleLeft;
+            lblTracks.Margin = new Padding(0, S(2), 0, 0);
+            g.Controls.Add(lblTracks, 0, 3);
+            g.SetColumnSpan(lblTracks, 2);
             ShowTracks();
             return card;
         }
 
+        private Label HeadLabel(string text)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.AutoSize = true;
+            l.Font = new Font(UiFontSemibold, 9.75f);
+            l.Margin = new Padding(0, 0, S(5), 0);
+            return l;
+        }
+
+        private Label CountLabel()
+        {
+            Label l = new Label();
+            l.AutoSize = true;
+            l.Tag = "muted";
+            l.Anchor = AnchorStyles.Right;
+            l.Margin = new Padding(S(8), 0, S(4), 0);
+            return l;
+        }
+
+        // the line above a track list: the title on the left, the count and Select all on the right
+        private Control TrackHead(Control[] left, Label count, FlatBtn btn, Padding margin)
+        {
+            TableLayoutPanel t = Grid(3, 1);
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            t.AutoSize = true;
+            t.Dock = DockStyle.Fill;
+            t.Margin = margin;
+            FlowLayoutPanel f = new FlowLayoutPanel();
+            f.AutoSize = true;
+            f.WrapContents = false;
+            f.Anchor = AnchorStyles.Left;
+            f.Margin = new Padding(0);
+            foreach (Control c in left) { if (c is Label) c.Margin = new Padding(c.Margin.Left, S(4), c.Margin.Right, 0); f.Controls.Add(c); }
+            btn.Anchor = AnchorStyles.Right;
+            t.Controls.Add(f, 0, 0);
+            t.Controls.Add(count, 1, 0);
+            t.Controls.Add(btn, 2, 0);
+            return t;
+        }
+
+        // ---- the "Encode with" pane: one line per choice, the name on the left
+        private Label KeyLabel(string text)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.AutoSize = true;
+            l.Tag = "muted";
+            l.Anchor = AnchorStyles.Left;
+            l.Margin = new Padding(0);
+            return l;
+        }
+
+        private Label TopKey(string text)
+        {
+            Label l = KeyLabel(text);
+            l.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+            l.Margin = new Padding(0, S(5), 0, 0);
+            return l;
+        }
+
+        private int paneRow;
+
+        private void PaneRow(TableLayoutPanel g, Control key, Control value, int gap)
+        {
+            if (key != null) g.Controls.Add(key, 0, paneRow);
+            if (value != null)
+            {
+                g.Controls.Add(value, key == null ? 0 : 1, paneRow);
+                if (key == null) g.SetColumnSpan(value, 2);
+                value.Margin = new Padding(value.Margin.Left, value.Margin.Top, value.Margin.Right, gap);
+            }
+            paneRow++;
+        }
+
+        private TableLayoutPanel Stack(params Control[] items)
+        {
+            TableLayoutPanel t = Grid(1, items.Length);
+            t.AutoSize = true;
+            t.Dock = DockStyle.Fill;
+            foreach (Control c in items) t.Controls.Add(c);
+            return t;
+        }
+
         private Control BuildSettingsCard()
         {
-            Card card = new Card();
+            Bar card = new Bar();
+            card.BorderLeft = true;
             card.Dock = DockStyle.Fill;
             card.Margin = new Padding(0);
+            card.Padding = new Padding(S(22), S(12), S(18), S(6));
             card.AutoScroll = true;
 
-            TableLayoutPanel g = Grid(1, 0);
+            TableLayoutPanel g = Grid(2, 0);
             g.Dock = DockStyle.Top;
             g.AutoSize = true;
             g.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(82)));
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             card.Controls.Add(g);
+            paneRow = 0;
 
-            g.Controls.Add(SectionLabel("Save to", true));
-            FieldBox field = new FieldBox();
-            field.Dock = DockStyle.Fill;
-            field.Height = S(38);
-            field.Margin = new Padding(0);
-            field.Padding = new Padding(S(10), S(4), S(4), S(4));
-            TableLayoutPanel fg = Grid(2, 1);
-            fg.Dock = DockStyle.Fill;
-            fg.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            fg.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            fg.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            txtOut = new TextBox();
-            txtOut.BorderStyle = BorderStyle.None;
-            txtOut.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            txtOut.Margin = new Padding(0, 0, S(4), 0);
-            btnBrowse = Btn("Change", null, BtnKind.Ghost);
-            btnBrowse.Height = S(28);
-            btnBrowse.Margin = new Padding(0);
-            btnBrowse.Anchor = AnchorStyles.Right;
-            btnBrowse.Click += delegate { BrowseOutput(); };
-            tips.SetToolTip(btnBrowse, "Choose the folder for the encoded files");
-            fg.Controls.Add(txtOut, 0, 0);
-            fg.Controls.Add(btnBrowse, 1, 0);
-            field.Controls.Add(fg);
-            g.Controls.Add(field);
+            Label head = CardTitle("Encode with");
+            head.Margin = new Padding(0);
+            PaneRow(g, null, head, S(10));
 
-            lblQualityHint = SectionLabel("Quality  ·  all files");
-            g.Controls.Add(lblQualityHint);
+            // quality: the name and what it means on one line, the choices across the whole pane under it
+            lblQualityHint = KeyLabel("");
+            lblQualityHint.Anchor = AnchorStyles.Right;
+            PaneRow(g, KeyLabel("Quality"), lblQualityHint, S(6));
             cmbQuality = new ChoiceList();
-            cmbQuality.SetItems(new string[] { "Low", "Medium", "High", "Very high", "Average bitrate" },
-                new string[] { "2–3 Mbps", "3–5 Mbps", "5–8 Mbps", "8–10 Mbps", "your kbps" });
+            cmbQuality.Segmented = true;
+            cmbQuality.FitText = true;
+            cmbQuality.SetItems(new string[] { "Low", "Medium", "High", "Very high", "kbps" }, null);
             cmbQuality.SelectedIndex = 2;
             cmbQuality.Dock = DockStyle.Fill;
             cmbQuality.Margin = new Padding(0);
-            cmbQuality.SelectedIndexChanged += delegate { kbpsBox.Visible = cmbQuality.SelectedIndex == AvgBitrate; OnQualityChosen(); };
-            tips.SetToolTip(cmbQuality, "Presets aim at a video bitrate range at constant quality; Average bitrate encodes to the kbps you type. " +
-                "Sets the selected files, or every file when none is selected.");
-            g.Controls.Add(cmbQuality);
+            cmbQuality.SelectedIndexChanged += delegate { kbpsBox.Visible = cmbQuality.SelectedIndex == AvgBitrate; UpdateQualityHint(); OnQualityChosen(); };
+            tips.SetToolTip(cmbQuality, "Low 2–3, Medium 3–5, High 5–8, Very high 8–10 Mbps of video at constant quality; kbps encodes to the average bitrate you type. " +
+                "Sets the selected movies, or every movie when none is selected.");
+            PaneRow(g, null, cmbQuality, S(8));
 
-            // average bitrate in kbps, shown when "Average bitrate" is chosen
+            // average bitrate in kbps, shown when "kbps" is chosen
             kbpsBox = new FieldBox();
             kbpsBox.Dock = DockStyle.Fill;
-            kbpsBox.Height = S(38);
-            kbpsBox.Margin = new Padding(0, S(6), 0, 0);
+            kbpsBox.Height = S(36);
+            kbpsBox.Margin = new Padding(0);
             kbpsBox.Padding = new Padding(S(10), S(4), S(10), S(4));
             TableLayoutPanel kg = Grid(2, 1);
             kg.Dock = DockStyle.Fill;
@@ -603,23 +684,24 @@ namespace EncodeMediaGui
             kg.Controls.Add(unit, 1, 0);
             kbpsBox.Controls.Add(kg);
             kbpsBox.Visible = false;
-            g.Controls.Add(kbpsBox);
+            PaneRow(g, null, kbpsBox, S(8));
 
-            g.Controls.Add(SectionLabel("Resolution"));
             cmbResolution = new ChoiceList();
             cmbResolution.Segmented = true;
             cmbResolution.SetItems(new string[] { "1080p", "720p" }, null);
+            cmbResolution.Height = S(32);
             cmbResolution.SelectedIndex = 0;
             cmbResolution.SelectedIndexChanged += delegate { OnResolutionChosen(); };
             cmbResolution.Dock = DockStyle.Fill;
             cmbResolution.Margin = new Padding(0);
-            tips.SetToolTip(cmbResolution, "Maximum picture size of the selected files (all files when none is selected). Larger pictures are scaled down to fit; smaller ones are never scaled up.");
-            g.Controls.Add(cmbResolution);
+            tips.SetToolTip(cmbResolution, "Maximum picture size of the selected movies (all movies when none is selected). Larger pictures are scaled down to fit; smaller ones are never scaled up.");
+            PaneRow(g, KeyLabel("Resolution"), cmbResolution, S(8));
 
-            g.Controls.Add(SectionLabel("Encoder"));
             cmbEncoder = new ChoiceList();
             cmbEncoder.Segmented = true;
+            cmbEncoder.FitText = true;
             cmbEncoder.SetItems(EncoderNames, null);
+            cmbEncoder.Height = S(32);
             cmbEncoder.SelectedIndex = 0;
             cmbEncoder.Dock = DockStyle.Fill;
             cmbEncoder.Margin = new Padding(0);
@@ -632,35 +714,26 @@ namespace EncodeMediaGui
                 else SetStatus("Encoder: " + EncoderNames[e] + " for the next run. If it can't be started on this PC, the run stops with a message (choose Auto then).", false);
             };
             tips.SetToolTip(cmbEncoder, "Auto: NVIDIA NVENC if it works, else Intel Quick Sync, else the CPU. NVIDIA / Intel: that graphics encoder only. CPU: x265, slowest but works anywhere. Used for the whole run.");
-            g.Controls.Add(cmbEncoder);
+            PaneRow(g, KeyLabel("Encoder"), cmbEncoder, S(10));
 
-            g.Controls.Add(SectionLabel("Remove from the encoded files"));
             chkTags = Toggle("Tags");
             chkChapters = Toggle("Chapters");
-            chkCover = Toggle("Cover art and attachments");
+            chkCover = Toggle("Cover art");
             chkNames = Toggle("Track names");
-            g.Controls.Add(chkTags);
-            g.Controls.Add(chkChapters);
-            g.Controls.Add(chkCover);
-            g.Controls.Add(chkNames);
+            tips.SetToolTip(chkCover, "Cover art and other attachments");
+            Label rem = TopKey("Remove");
+            tips.SetToolTip(rem, "Switched on = left out of the encoded files");
+            PaneRow(g, rem, Stack(chkTags, chkChapters, chkCover, chkNames), S(8));
 
-            Panel line = new Panel();
-            line.Tag = "divider";
-            line.Height = Math.Max(1, S(1));
-            line.Dock = DockStyle.Fill;
-            line.Margin = new Padding(0, S(12), 0, S(6));
-            g.Controls.Add(line);
-
-            chkReplace = Toggle("Replace the original files");
+            chkReplace = Toggle("Replace");
             chkReplace.Checked = false;
             chkReplace.Danger = true;
             chkReplace.CheckedChanged += delegate { OnReplaceChanged(); };
-            tips.SetToolTip(chkReplace, "After the result is verified (same video length as the original), it is saved where the original is, as <name>.mkv, and the original is deleted. Turns on Delete the source files. Blu-ray / DVD folders are never replaced.");
-            g.Controls.Add(chkReplace);
-
-            chkDelete = Toggle("Delete the source files");
+            tips.SetToolTip(chkReplace, "Replace the original files: after the result is verified (same video length as the original), it is saved where the original is, as <name>.mkv, and the original is deleted. Turns on Delete. Blu-ray / DVD folders are never replaced.");
+            chkDelete = Toggle("Delete");
             chkDelete.Checked = false;
             chkDelete.Danger = true;
+            tips.SetToolTip(chkDelete, "Delete the source files after a successful encode");
             chkDelete.CheckedChanged += delegate
             {
                 if (!IsRunning()) return;
@@ -668,31 +741,51 @@ namespace EncodeMediaGui
                     ? "Delete the source files is on for the movies you add to the queue from now on. The running encode keeps the choice it started with."
                     : "Delete the source files is off for the movies you add to the queue from now on. The running encode keeps the choice it started with.", false);
             };
-            g.Controls.Add(chkDelete);
+            foreach (ToggleSwitch ts in new ToggleSwitch[] { chkTags, chkChapters, chkCover, chkNames, chkReplace, chkDelete }) ts.Height = S(25);
+            PaneRow(g, TopKey("Originals"), Stack(chkReplace, chkDelete), S(10));
+            // what Delete does (Recycle Bin or permanently), shown while it is on
             delHint = new Label();
             delHint.Text = DeleteHint();
             delHint.Tag = "faint";
             delHint.AutoSize = true;
-            delHint.MaximumSize = new Size(S(250), 0);
-            delHint.Margin = new Padding(0, 0, 0, S(4));
-            g.Controls.Add(delHint);
+            delHint.MaximumSize = new Size(S(276), 0);
+            delHint.Margin = new Padding(0);
+            delHint.Visible = false;
+            chkDelete.CheckedChanged += delegate { delHint.Visible = chkDelete.Checked; };
+            PaneRow(g, null, delHint, S(10));
 
-            g.Controls.Add(SectionLabel("When everything is done"));
-            cmbWhenDone = new ChoiceList();
-            cmbWhenDone.Segmented = true;
-            cmbWhenDone.SetItems(new string[] { "Nothing", "Sleep", "Shut down" }, null);
-            cmbWhenDone.SelectedIndex = 0;
-            cmbWhenDone.Dock = DockStyle.Fill;
-            cmbWhenDone.Margin = new Padding(0);
-            cmbWhenDone.SelectedIndexChanged += delegate
-            {
-                if (cmbWhenDone.SelectedIndex > 0)
-                    SetStatus("When the whole queue has finished, the PC will " + (cmbWhenDone.SelectedIndex == 1 ? "sleep" : "shut down") +
-                        " after a 60-second countdown you can cancel. This is used once, then goes back to Nothing.", false);
-            };
-            tips.SetToolTip(cmbWhenDone, "After the whole queue (including movies added to it) has finished: put the PC to sleep or shut it down, after a 60-second countdown you can cancel. Not after a cancelled run.");
-            g.Controls.Add(cmbWhenDone);
+            // where the encoded files go
+            TableLayoutPanel fg = Grid(2, 1);
+            fg.Dock = DockStyle.Fill;
+            fg.AutoSize = true;
+            fg.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            fg.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            txtOut = new TextBox();
+            txtOut.BorderStyle = BorderStyle.None;
+            txtOut.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            txtOut.Margin = new Padding(0, 0, S(4), 0);
+            btnBrowse = Btn("Change", null, BtnKind.Ghost);
+            btnBrowse.Tone = 2;
+            btnBrowse.Height = S(28);
+            btnBrowse.Width = btnBrowse.PreferredWidth() - S(10);
+            btnBrowse.Margin = new Padding(0);
+            btnBrowse.Anchor = AnchorStyles.Right;
+            btnBrowse.Click += delegate { BrowseOutput(); };
+            tips.SetToolTip(btnBrowse, "Choose the folder for the encoded files");
+            fg.Controls.Add(txtOut, 0, 0);
+            fg.Controls.Add(btnBrowse, 1, 0);
+            PaneRow(g, KeyLabel("Save to"), fg, 0);
+            UpdateQualityHint();
             return card;
+        }
+
+        private void UpdateQualityHint()
+        {
+            if (lblQualityHint == null || cmbQuality == null) return;
+            string[] ranges = { "2–3 Mbps", "3–5 Mbps", "5–8 Mbps", "8–10 Mbps", "average kbps" };
+            int q = cmbQuality.SelectedIndex;
+            string scope = lv != null && lv.SelectedItems.Count > 0 ? lv.SelectedItems.Count + " selected" : "all movies";
+            lblQualityHint.Text = (q >= 0 && q < ranges.Length ? ranges[q] + ", " : "") + scope;
         }
 
         private Control BuildFooter()
@@ -701,7 +794,7 @@ namespace EncodeMediaGui
             footer.BorderTop = true;
             footer.Dock = DockStyle.Fill;
             footer.Margin = new Padding(0);
-            footer.Padding = new Padding(S(18), S(12), S(16), S(8));
+            footer.Padding = new Padding(S(28), S(10), S(18), S(8));
 
             TableLayoutPanel g = Grid(2, 1);
             g.Dock = DockStyle.Fill;
@@ -710,25 +803,25 @@ namespace EncodeMediaGui
             g.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             footer.Controls.Add(g);
 
-            TableLayoutPanel info = Grid(3, 4);
+            // what is happening now, a thin bar, then the speed and time left (during a run) and the latest message
+            TableLayoutPanel info = Grid(3, 3);
             info.Dock = DockStyle.Fill;
             info.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             info.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             info.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             info.RowStyles.Add(new RowStyle(SizeType.Absolute, S(22)));
-            info.RowStyles.Add(new RowStyle(SizeType.Absolute, S(20)));
-            info.RowStyles.Add(new RowStyle(SizeType.Absolute, S(26)));
+            info.RowStyles.Add(new RowStyle(SizeType.Absolute, S(12)));
             info.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             g.Controls.Add(info, 0, 0);
 
             lblNow = new Label();
             lblNow.AutoSize = true;
             lblNow.AutoEllipsis = true;
-            lblNow.MaximumSize = new Size(S(440), 0);
+            lblNow.MaximumSize = new Size(S(300), 0);
             lblNow.Anchor = AnchorStyles.Left;
             lblNow.Font = new Font(UiFontSemibold, 9.5f);
             lblNow.Text = "Ready";
-            lblNow.Margin = new Padding(0, 0, S(8), 0);
+            lblNow.Margin = new Padding(0, 0, S(10), 0);
             info.Controls.Add(lblNow, 0, 0);
             lblStep = new Label();
             lblStep.AutoSize = false;
@@ -748,50 +841,66 @@ namespace EncodeMediaGui
 
             pbFile = new SlimProgress();
             pbFile.Dock = DockStyle.Fill;
-            pbFile.Margin = new Padding(0, S(7), 0, S(7));
+            pbFile.Margin = new Padding(0, S(3), 0, S(3));
             pbFile.Maximum = 1000;
             info.Controls.Add(pbFile, 0, 1);
             info.SetColumnSpan(pbFile, 3);
 
+            TableLayoutPanel last = Grid(2, 1);
+            last.Dock = DockStyle.Fill;
+            last.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            last.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            last.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             lblDetail = new Label();
-            lblDetail.AutoSize = false;
-            lblDetail.AutoEllipsis = true;
-            lblDetail.Dock = DockStyle.Fill;
-            lblDetail.TextAlign = ContentAlignment.MiddleLeft;
+            lblDetail.AutoSize = true;
+            lblDetail.Anchor = AnchorStyles.Left;
             lblDetail.Tag = "muted";
-            lblDetail.Margin = new Padding(0);
-            info.Controls.Add(lblDetail, 0, 2);
-            info.SetColumnSpan(lblDetail, 2);
-            btnLog = Btn("Show log", Glyph.ChevronUp, BtnKind.Ghost);
-            btnLog.Height = S(26);
-            btnLog.Anchor = AnchorStyles.Right;
-            btnLog.Margin = new Padding(0);
-            btnLog.Click += delegate { ShowLog(!logCard.Visible); };
-            info.Controls.Add(btnLog, 2, 2);
-
+            lblDetail.Margin = new Padding(0, 0, S(12), 0);
+            last.Controls.Add(lblDetail, 0, 0);
             lblStatus = new Label();
             lblStatus.Dock = DockStyle.Fill;
             lblStatus.AutoSize = false;
             lblStatus.AutoEllipsis = true;
             lblStatus.TextAlign = ContentAlignment.MiddleLeft;
-            lblStatus.Margin = new Padding(0, S(2), 0, 0);
-            info.Controls.Add(lblStatus, 0, 3);
-            info.SetColumnSpan(lblStatus, 3);
-
+            lblStatus.Margin = new Padding(0);
+            last.Controls.Add(lblStatus, 1, 0);
+            info.Controls.Add(last, 0, 2);
+            info.SetColumnSpan(last, 3);
             FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.AutoSize = true;
             buttons.WrapContents = false;
             buttons.Anchor = AnchorStyles.Right;
-            buttons.Margin = new Padding(S(20), 0, 0, 0);
+            buttons.Margin = new Padding(S(24), 0, 0, 0);
+            Label wd = new Label();
+            wd.Text = "When done";
+            wd.Tag = "muted";
+            wd.AutoSize = true;
+            wd.Margin = new Padding(0, S(12), S(8), 0);
+            cmbWhenDone = new ChoiceList();
+            cmbWhenDone.Segmented = true;
+            cmbWhenDone.FitText = true;
+            cmbWhenDone.SetItems(new string[] { "Nothing", "Sleep", "Shut down" }, null);
+            cmbWhenDone.Size = new Size(S(214), S(32));
+            cmbWhenDone.SelectedIndex = 0;
+            cmbWhenDone.Margin = new Padding(0, S(4), S(18), 0);
+            cmbWhenDone.SelectedIndexChanged += delegate
+            {
+                if (cmbWhenDone.SelectedIndex > 0)
+                    SetStatus("When the whole queue has finished, the PC will " + (cmbWhenDone.SelectedIndex == 1 ? "sleep" : "shut down") +
+                        " after a 60-second countdown you can cancel. This is used once, then goes back to Nothing.", false);
+            };
+            tips.SetToolTip(cmbWhenDone, "After the whole queue (including movies added to it) has finished: put the PC to sleep or shut it down, after a 60-second countdown you can cancel. Not after a cancelled run.");
             btnCancel = Btn("Cancel", Glyph.Stop, BtnKind.Secondary);
             btnCancel.Size = new Size(Math.Max(btnCancel.Width, S(104)), S(40));
             btnCancel.Enabled = false;
-            btnStart = Btn("Start", Glyph.Play, BtnKind.Primary);
-            btnStart.Size = new Size(Math.Max(btnStart.Width, S(128)), S(40));
-            btnStart.Font = new Font(UiFontSemibold, 9.5f);
-            btnStart.Margin = new Padding(0);
+            btnStart = Btn("Encode", null, BtnKind.Primary);
+            btnStart.Font = new Font(UiFontSemibold, 9.75f);
+            btnStart.Size = new Size(Math.Max(btnStart.PreferredWidth(), S(160)), S(40));
+            btnStart.Margin = new Padding(S(8), 0, 0, 0);
             btnStart.Click += delegate { if (IsRunning()) AddToQueue(); else StartEncoding(); };
             btnCancel.Click += delegate { CancelEncoding(); };
+            buttons.Controls.Add(wd);
+            buttons.Controls.Add(cmbWhenDone);
             buttons.Controls.Add(btnCancel);
             buttons.Controls.Add(btnStart);
             g.Controls.Add(buttons, 1, 0);
@@ -806,46 +915,83 @@ namespace EncodeMediaGui
             if (!showing && !tracksEditable) e.NewValue = e.CurrentValue;
         }
 
-        private int logGrow;   // how much the window grew to make room for the log (given back when it is hidden)
+        private Form logWin;
+        private bool logPlaced;   // the log window is placed next to the main window the first time it opens; after that it stays where it was put
 
-        // The log is a short panel. Where the screen has room, the window grows by its height, so the queue, the tracks
-        // and the options keep their size; a maximized window (or one already as tall as the screen) makes room inside.
+        // The log window: a separate, resizable window owned by the main one (it stays in front of it and closes with it).
+        private void BuildLogWindow()
+        {
+            logWin = new Form();
+            logWin.Text = "Log - cVa Encoder for Plex";
+            logWin.Font = Font;
+            logWin.FormBorderStyle = FormBorderStyle.Sizable;
+            logWin.MinimizeBox = false;
+            logWin.ShowInTaskbar = false;
+            logWin.ShowIcon = false;
+            logWin.StartPosition = FormStartPosition.Manual;
+            logWin.AutoScaleMode = AutoScaleMode.None;
+            logWin.Padding = new Padding(S(10));
+            logWin.MinimumSize = new Size(S(420), S(200));
+            logWin.Controls.Add(logCard);
+            // the close button hides it, so it opens again with everything written so far
+            logWin.FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; ShowLog(false); }
+            };
+            logWin.HandleCreated += delegate { ThemeLogWindow(); };
+            ThemeLogWindow();
+        }
+
+        private void ThemeLogWindow()
+        {
+            if (logWin == null) return;
+            logWin.BackColor = T.Back;
+            logWin.ForeColor = T.Text;
+            StyleTree(logWin, T.Back);
+            if (!logWin.IsHandleCreated) return;
+            try
+            {
+                int on = dark ? 1 : 0;
+                if (DwmSetWindowAttribute(logWin.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(logWin.Handle, 19, ref on, 4);
+                int caption = T.Back.R | (T.Back.G << 8) | (T.Back.B << 16);
+                DwmSetWindowAttribute(logWin.Handle, 35, ref caption, 4);
+                SetWindowTheme(txtLog.Handle, dark ? "DarkMode_Explorer" : "Explorer", null);
+            }
+            catch { }
+            logWin.Invalidate(true);
+        }
+
+        // Shows or hides the log window. The main window keeps its size and place.
         private void ShowLog(bool show)
         {
-            if (logCard == null || logCard.Visible == show) return;
-            int h = S(120);
-            SuspendLayout();
-            root.SuspendLayout();
-            if (show && WindowState == FormWindowState.Normal)
+            if (logWin == null || logWin.Visible == show) return;
+            if (show)
             {
-                Rectangle wa = Screen.FromControl(this).WorkingArea;
-                logGrow = Math.Max(0, Math.Min(h, wa.Height - Height));
-                if (logGrow > 0)
+                if (!logPlaced)
                 {
-                    Height += logGrow;
-                    if (IsHandleCreated && Bottom > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - Height);
+                    // below the main window where the screen has room, otherwise over its lower part
+                    Rectangle wa = Screen.FromControl(this).WorkingArea;
+                    int w = Math.Min(Math.Max(S(700), Width), wa.Width);
+                    int h = Math.Min(S(320), wa.Height);
+                    int x = Math.Max(wa.Left, Math.Min(Left, wa.Right - w));
+                    int y = WindowState == FormWindowState.Normal && Bottom + h <= wa.Bottom ? Bottom : wa.Bottom - h;
+                    logWin.Bounds = new Rectangle(x, Math.Max(wa.Top, y), w, h);
+                    logPlaced = true;
                 }
+                logWin.Show(this);
+                txtLog.SelectionStart = txtLog.TextLength;
+                txtLog.ScrollToCaret();
             }
-            logCard.Visible = show;
-            root.RowStyles[LogRow].Height = show ? h : 0;
-            if (!show && logGrow > 0)
-            {
-                if (WindowState == FormWindowState.Normal) Height = Math.Max(MinimumSize.Height, Height - logGrow);
-                logGrow = 0;
-            }
-            root.ResumeLayout(true);
-            ResumeLayout(true);
+            else logWin.Hide();
             btnLog.Text = show ? "Hide log" : "Show log";
-            btnLog.Glyph = show ? Glyph.ChevronDown : Glyph.ChevronUp;
             btnLog.Invalidate();
-            if (show) { txtLog.SelectionStart = txtLog.TextLength; txtLog.ScrollToCaret(); }
         }
 
         // the "Drop movies here" text sits over the list while it is empty
         private void PlaceEmptyLabel()
         {
             if (lblEmpty == null || lv == null) return;
-            int top = S(30);
+            int top = 0;
             lblEmpty.Bounds = new Rectangle(0, top, lv.ClientSize.Width, Math.Max(0, lv.ClientSize.Height - top));
             lblEmpty.Visible = lv.Items.Count == 0;
         }
@@ -985,20 +1131,231 @@ namespace EncodeMediaGui
             catch { }
         }
 
-        private void FitFolderColumn()
+        // The lists draw each row whole in their first column, which fills the width (less the scroll bar when the rows don't fit).
+        private void FitRowColumns()
         {
-            if (lv == null || lv.Columns.Count <= ColFolder) return;
-            int w = lv.ClientSize.Width;
-            for (int i = 0; i < ColFolder; i++) w -= lv.Columns[i].Width;
-            lv.Columns[ColFolder].Width = Math.Max(S(60), w - SystemInformation.VerticalScrollBarWidth);
+            foreach (ListView l in new ListView[] { lv, lvAudio, lvSubs })
+            {
+                if (l == null || l.Columns.Count == 0 || l.Width <= 0) continue;
+                // the row height (the image height + 1); asking Windows for a row's rectangle fails while the list is being changed
+                int rowH = l.SmallImageList != null ? l.SmallImageList.ImageSize.Height + 1 : S(30);
+                // the short track lists always leave room for a scroll bar (they never scroll sideways that way)
+                bool scroll = l != lv || l.Items.Count * rowH > l.Height;
+                int w = Math.Max(S(100), l.Width - (scroll ? SystemInformation.VerticalScrollBarWidth : 0));
+                if (l.Columns[0].Width != w) l.Columns[0].Width = w;
+            }
         }
 
-        private void FitLastColumn(ListView l)
+        // a text button in the header (Output folder, Logs, ...)
+        private FlatBtn LinkBtn(string text, string tip)
         {
-            if (l == null || l.Columns.Count == 0) return;
-            int w = l.ClientSize.Width;
-            for (int i = 0; i < l.Columns.Count - 1; i++) w -= l.Columns[i].Width;
-            l.Columns[l.Columns.Count - 1].Width = Math.Max(S(50), w - 1);
+            FlatBtn b = Btn(text, null, BtnKind.Ghost);
+            b.Tone = 1;
+            b.Height = S(32);
+            b.Width = b.PreferredWidth() - S(8);
+            b.Margin = new Padding(S(2), 0, 0, 0);
+            tips.SetToolTip(b, tip);
+            return b;
+        }
+
+        // ---- sizes: the original, the estimate after encoding, and the real size of finished movies
+        private readonly Dictionary<string, long> fileSize = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, long> fileActual = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private static readonly int[] PresetKbps = { 2500, 4000, 6500, 9000 };   // the middle of each quality range
+
+        private long SourceBytes(string path)
+        {
+            long b;
+            if (!fileSize.TryGetValue(path, out b)) { b = SizeOf(path); fileSize[path] = b; }
+            return b;
+        }
+
+        private long ActualBytes(string path)
+        {
+            long b;
+            return fileActual.TryGetValue(path, out b) ? b : -1;
+        }
+
+        // video at the middle of the quality range plus the kept audio, for the length of the film; never more than the original
+        private long EstimateBytes(string path)
+        {
+            FileTracks ft;
+            if (!tracks.TryGetValue(path, out ft) || ft.Seconds <= 0) return -1;
+            int q = QualityOf(path);
+            double kbps = q == AvgBitrate ? KbpsOf(path) : PresetKbps[Math.Min(Math.Max(q, 0), PresetKbps.Length - 1)];
+            if (ft.State == 1) foreach (AudioTrack t in ft.Audio) if (t.Keep) kbps += AudioKbps(t);
+            double bytes = kbps * 125.0 * ft.Seconds * 1.01;
+            long src = SourceBytes(path);
+            if (src > 0 && bytes > src) bytes = src;
+            return (long)bytes;
+        }
+
+        private static int AudioKbps(AudioTrack t)
+        {
+            int ch = t.Channels;
+            if (Converted(t))
+            {
+                if (t.Out == 1) return ch >= 6 ? 640 : ch >= 3 ? 448 : ch == 2 ? 224 : 128;
+                return ch >= 6 ? 384 : ch >= 3 ? 320 : ch == 2 ? 192 : 96;
+            }
+            string c = (t.Codec ?? "").ToLowerInvariant();
+            if (c == "truehd" || c == "mlp") return 3500;
+            if (c.StartsWith("pcm")) return 1152 * Math.Max(1, ch);
+            if (c == "flac") return 500 * Math.Max(1, ch);
+            if (c == "dts") return ch >= 6 ? 2500 : 1509;
+            if (c == "eac3") return 768;
+            if (c == "ac3") return ch >= 6 ? 640 : 192;
+            if (c == "aac" || c == "opus" || c == "vorbis" || c == "mp3" || c == "mp2") return ch >= 6 ? 384 : 160;
+            return 640;
+        }
+
+        // "24.60 GB" / "850 MB" (the script's sizes) in bytes, or -1
+        private static long ParseSize(string s)
+        {
+            s = s.Trim();
+            double v;
+            int sp = s.LastIndexOf(' ');
+            if (sp <= 0 || !double.TryParse(s.Substring(0, sp), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) return -1;
+            string u = s.Substring(sp + 1).ToUpperInvariant();
+            if (u == "GB") return (long)(v * 1073741824.0);
+            if (u == "MB") return (long)(v * 1048576.0);
+            return -1;
+        }
+
+        // short sizes for the summary and the rows: "75.7 GB", "850 MB"
+        private static string ShortSize(long bytes)
+        {
+            double gb = bytes / 1073741824.0;
+            if (gb >= 100) return gb.ToString("0") + " GB";
+            if (gb >= 1) return gb.ToString("0.0") + " GB";
+            return Math.Max(0, bytes / 1048576.0).ToString("0") + " MB";
+        }
+
+        // The big line in the header, the Encode button and the rows: called whenever sizes, choices or states change.
+        private void RefreshSizes()
+        {
+            UpdateSummary();
+            UpdateStartText();
+            if (lv != null) lv.Invalidate();
+        }
+
+        private void UpdateSummary()
+        {
+            if (lblSummary == null || lv == null) return;
+            int n = lv.Items.Count;
+            if (n == 0)
+            {
+                lblSummary.Set(new string[] { "Add movies to see how much space they will take" }, new int[] { 0 });
+                return;
+            }
+            long total = 0, after = 0, saved = 0;
+            int withEst = 0, done = 0, inRun = 0;
+            foreach (ListViewItem it in lv.Items)
+            {
+                string path = (string)it.Tag;
+                long src = SourceBytes(path);
+                total += src;
+                long a = ActualBytes(path);
+                if (a >= 0) { after += a; saved += Math.Max(0, src - a); done++; withEst++; }
+                else
+                {
+                    long e = EstimateBytes(path);
+                    if (e >= 0) { after += e; withEst++; } else after += src;
+                }
+                int st;
+                if (fileState.TryGetValue(path, out st) && st != StPending && st != StCancelled) inRun++;
+            }
+            string movies = n == 1 ? " movie" : " movies";
+            if (IsRunning())
+                lblSummary.Set(new string[] { ShortSize(saved), " saved so far, " + done + " of " + Math.Max(inRun, done) + (Math.Max(inRun, done) == 1 ? " movie" : " movies") + " done" },
+                    new int[] { 2, 0 });
+            else if (done > 0 && done == n)
+                lblSummary.Set(new string[] { ShortSize(saved), " saved, " + n + movies + " encoded" }, new int[] { 2, 0 });
+            else if (withEst > 0)
+                lblSummary.Set(new string[] { ShortSize(total), " in " + n + movies + ", about ", ShortSize(after), " after encoding" }, new int[] { 1, 0, 2, 0 });
+            else
+                lblSummary.Set(new string[] { ShortSize(total), " in " + n + movies }, new int[] { 1, 0 });
+        }
+
+        // "Encode 3 movies" (the movies not encoded yet); "Add to queue" during a run (SetBusy)
+        private void UpdateStartText()
+        {
+            if (btnStart == null || IsRunning()) return;
+            int n = 0;
+            foreach (ListViewItem it in lv.Items) if (!IsDone((string)it.Tag)) n++;
+            string text = n > 0 ? "Encode " + n + (n == 1 ? " movie" : " movies") : "Encode";
+            if (btnStart.Text == text) return;
+            btnStart.Text = text;
+            btnStart.Width = Math.Max(btnStart.PreferredWidth(), S(160));
+            btnStart.Invalidate();
+        }
+
+        // ---- names for the track rows: "English, TrueHD 7.1"
+        private static Dictionary<string, string> langNames;
+
+        private static string LangName(string code)
+        {
+            string c = (code ?? "").Trim().ToLowerInvariant();
+            if (c.Length == 0 || c == "und") return "Unknown language";
+            if (langNames == null)
+            {
+                Dictionary<string, string> d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    foreach (System.Globalization.CultureInfo ci in System.Globalization.CultureInfo.GetCultures(System.Globalization.CultureTypes.NeutralCultures))
+                    {
+                        if (ci.Name.Length == 0) continue;
+                        string nm = ci.EnglishName;
+                        int p = nm.IndexOf(" (");
+                        if (p > 0) nm = nm.Substring(0, p);
+                        if (!d.ContainsKey(ci.ThreeLetterISOLanguageName)) d[ci.ThreeLetterISOLanguageName] = nm;
+                        if (!d.ContainsKey(ci.TwoLetterISOLanguageName)) d[ci.TwoLetterISOLanguageName] = nm;
+                    }
+                }
+                catch { }
+                // the older (bibliographic) codes many files use
+                string[,] alias = { { "fre", "fra" }, { "ger", "deu" }, { "dut", "nld" }, { "chi", "zho" }, { "cze", "ces" }, { "gre", "ell" }, { "per", "fas" },
+                    { "rum", "ron" }, { "slo", "slk" }, { "ice", "isl" }, { "alb", "sqi" }, { "arm", "hye" }, { "baq", "eus" }, { "geo", "kat" }, { "mac", "mkd" },
+                    { "may", "msa" }, { "wel", "cym" }, { "bur", "mya" }, { "tib", "bod" }, { "mao", "mri" } };
+                for (int i = 0; i < alias.GetLength(0); i++)
+                {
+                    string nm;
+                    if (d.TryGetValue(alias[i, 1], out nm) && !d.ContainsKey(alias[i, 0])) d[alias[i, 0]] = nm;
+                }
+                langNames = d;
+            }
+            string name;
+            if (langNames.TryGetValue(c, out name)) return name;
+            int dash = c.IndexOf('-');
+            if (dash > 0 && langNames.TryGetValue(c.Substring(0, dash), out name)) return name + " (" + c.Substring(dash + 1).ToUpperInvariant() + ")";
+            return c;
+        }
+
+        private static string CodecName(string codec)
+        {
+            string c = (codec ?? "").ToLowerInvariant();
+            switch (c)
+            {
+                case "truehd": return "TrueHD";
+                case "eac3": return "E-AC-3";
+                case "ac3": return "AC-3";
+                case "dts": return "DTS";
+                case "aac": return "AAC";
+                case "flac": return "FLAC";
+                case "opus": return "Opus";
+                case "vorbis": return "Vorbis";
+                case "mp3": return "MP3";
+                case "mp2": return "MP2";
+                case "hdmv_pgs_subtitle": return "PGS";
+                case "subrip": case "srt": return "SRT";
+                case "ass": return "ASS";
+                case "ssa": return "SSA";
+                case "dvd_subtitle": return "VobSub";
+                case "mov_text": return "Text";
+                case "webvtt": return "WebVTT";
+            }
+            if (c.StartsWith("pcm")) return "PCM";
+            return c.ToUpperInvariant();
         }
 
         // ------------------------------------------------------------------ file list
@@ -1138,7 +1495,8 @@ namespace EncodeMediaGui
             bool isDir = Directory.Exists(full);
             string parentDir = isDir ? (Path.GetDirectoryName(full.TrimEnd('\\')) ?? full) : Path.GetDirectoryName(full);
             ListViewItem item = new ListViewItem(isDir ? OutBase(full) + "  [" + DiscKind(full) + "]" : Path.GetFileName(full));
-            item.SubItems.Add(FormatSize(SizeOf(full)));
+            fileSize[full] = SizeOf(full);
+            item.SubItems.Add(FormatSize(fileSize[full]));
             item.SubItems.Add(QualityText(defaultQuality, bitrateKbps) + ResSuffix(DefaultRes()));
             item.SubItems.Add("reading...");
             item.SubItems.Add("reading...");
@@ -1207,6 +1565,7 @@ namespace EncodeMediaGui
                 fileQuality.Remove((string)it.Tag);
                 fileRes.Remove((string)it.Tag); fileDelete.Remove((string)it.Tag); fileReplace.Remove((string)it.Tag); fileTitle.Remove((string)it.Tag);
                 fileKbps.Remove((string)it.Tag);
+                fileSize.Remove((string)it.Tag); fileActual.Remove((string)it.Tag);
                 lv.Items.Remove(it);
             }
             UpdateTotals();
@@ -1223,6 +1582,7 @@ namespace EncodeMediaGui
             fileQuality.Clear();
             fileRes.Clear(); fileDelete.Clear(); fileReplace.Clear(); fileTitle.Clear();
             fileKbps.Clear();
+            fileSize.Clear(); fileActual.Clear();
             UpdateTotals();
             ShowTracks();
             SyncQualityToSelection();
@@ -1231,13 +1591,12 @@ namespace EncodeMediaGui
         private void UpdateTotals()
         {
             long total = 0;
-            foreach (ListViewItem it in lv.Items)
-            {
-                total += SizeOf((string)it.Tag);
-            }
+            foreach (ListViewItem it in lv.Items) total += SourceBytes((string)it.Tag);
             if (lv.Items.Count == 0) lblTotal.Text = "";
-            else lblTotal.Text = "·  " + lv.Items.Count + (lv.Items.Count == 1 ? " file" : " files") + "  ·  " + FormatSize(total);
+            else lblTotal.Text = lv.Items.Count + ", " + ShortSize(total);
             PlaceEmptyLabel();
+            FitRowColumns();
+            RefreshSizes();
         }
 
         private void OnDragEnter(object sender, DragEventArgs e)
@@ -1527,7 +1886,9 @@ namespace EncodeMediaGui
             ft.Audio = new List<AudioTrack>();
             ft.Subs = new List<SubTrack>();
             RefreshRow(ft);
-            if (pick.Bytes > 0) { ft.Item.SubItems[1].Text = FormatSize(pick.Bytes); UpdateTotals(); }
+            ft.Seconds = pick.Seconds;
+            if (pick.Bytes > 0) { fileSize[path] = pick.Bytes; ft.Item.SubItems[1].Text = FormatSize(pick.Bytes); }
+            UpdateTotals();
             ShowTracks();
             QueueProbe(path);
             SetStatus("Title " + pick.Number + " chosen. Reading its tracks…", false);
@@ -1651,7 +2012,7 @@ namespace EncodeMediaGui
             int reading = CountProbing();
             if (reading > 0)
             {
-                MessageBox.Show(this, "The audio and subtitle tracks of " + reading + " file(s) are still being read. Wait a moment, check your track choices, and press Start again.",
+                MessageBox.Show(this, "The audio and subtitle tracks of " + reading + " file(s) are still being read. Wait a moment, check your track choices, and press Encode again.",
                     "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -1859,8 +2220,11 @@ namespace EncodeMediaGui
             ListViewItem it = RowOf(path);
             if (it == null) return;
             ListViewItem.ListViewSubItem cell = it.SubItems[ColStatus];
+            bool same = cell.Text == text;
             cell.Text = text;
             cell.ForeColor = StatusColor(st);
+            if (st == StRunning) lv.Invalidate(it.Bounds);   // progress: only this row
+            else RefreshSizes();
         }
 
         private void ResetProgress(List<string> queued)
@@ -1938,6 +2302,8 @@ namespace EncodeMediaGui
             return -1;
         }
 
+        private double runPct = -1;   // progress of the movie being encoded (-1 = not known)
+
         private void HandleLine(string line)
         {
             if (!line.StartsWith("@@")) { AppendLog(line); return; }
@@ -1954,6 +2320,7 @@ namespace EncodeMediaGui
                 if (f.Length < 5) return;
                 currentPath = f[3];
                 currentJobDir = f[4];
+                runPct = -1;
                 lblNow.Text = "Encoding " + f[1] + " of " + f[2] + "  ·  " + Path.GetFileNameWithoutExtension(currentPath);
                 lblDetail.Text = "";
                 SetRowStatus(currentPath, StRunning, "Starting...");
@@ -1965,6 +2332,7 @@ namespace EncodeMediaGui
                 pbFile.Style = ProgressBarStyle.Marquee;
                 lblPct.Text = "";
                 lblDetail.Text = "";
+                runPct = -1;
                 if (currentPath != null) SetRowStatus(currentPath, StRunning, lblStep.Text);
             }
             else if (kind == "PROGRESS")
@@ -1978,6 +2346,7 @@ namespace EncodeMediaGui
                     if (pbFile.Style != ProgressBarStyle.Continuous) pbFile.Style = ProgressBarStyle.Continuous;
                     pbFile.Value = Math.Max(0, Math.Min(1000, (int)Math.Round(pct * 10)));
                     lblPct.Text = pct.ToString("0.0") + "%";
+                    runPct = pct;
                     if (currentPath != null) SetRowStatus(currentPath, StRunning, lblStep.Text + "  " + pct.ToString("0") + "%");
                     Text = pct.ToString("0") + "% - cVa Encoder for Plex " + Program.VersionText();
                 }
@@ -1988,7 +2357,20 @@ namespace EncodeMediaGui
                 string[] f = body.Split(new char[] { '|' }, 4);
                 if (f.Length < 4) return;
                 string summary = f[3];
-                if (f[1] == "ok") { cntOk++; SetRowStatus(f[2], StDone, "Done: " + summary); }
+                if (f[1] == "ok")
+                {
+                    // "24.60 GB -> 6.61 GB (-73%), 0:41:00": the real size after encoding
+                    int arrow = summary.IndexOf(" -> ");
+                    int paren = arrow > 0 ? summary.IndexOf(" (", arrow) : -1;
+                    if (paren > arrow)
+                    {
+                        long outBytes = ParseSize(summary.Substring(arrow + 4, paren - arrow - 4));
+                        string key = RowOf(f[2]) != null ? (string)RowOf(f[2]).Tag : f[2];
+                        if (outBytes >= 0) fileActual[key] = outBytes;
+                    }
+                    cntOk++;
+                    SetRowStatus(f[2], StDone, "Done: " + summary);
+                }
                 else if (f[1] == "skipped") { cntSkip++; SetRowStatus(f[2], StSkipped, "Skipped: " + summary); }
                 else { cntFail++; SetRowStatus(f[2], StFailed, "Failed: " + summary.Replace("failed during: ", "")); }
                 AppendLog(">>> " + Path.GetFileName(f[2]) + ": " + f[1].ToUpperInvariant() + "  " + summary);
@@ -2118,8 +2500,8 @@ namespace EncodeMediaGui
             lblDetail.Text = "";
 
             string counts = "Encoded " + cntOk + ", skipped " + cntSkip + ", failed " + cntFail + ".";
-            if (notStarted > 0 && !wasCancelled) counts += "\n" + notStarted + " queued file(s) were not started (no audio track ticked). Check them and press Start.";
-            if (notQueued > 0) counts += "\n" + notQueued + " file(s) added during the run were not added to the queue. They are still in the list: press Start to encode them.";
+            if (notStarted > 0 && !wasCancelled) counts += "\n" + notStarted + " queued file(s) were not started (no audio track ticked). Check them and press Encode.";
+            if (notQueued > 0) counts += "\n" + notQueued + " file(s) added during the run were not added to the queue. They are still in the list: press Encode to encode them.";
             if (wasCancelled)
             {
                 pbFile.Value = 0;
@@ -2345,9 +2727,9 @@ namespace EncodeMediaGui
             btnClear.Enabled = !busy;
             btnBrowse.Enabled = !busy;
             // during a run Start becomes "Add to queue" for files added meanwhile
-            btnStart.Text = busy ? "Add to queue" : "Start";
-            btnStart.Glyph = busy ? Glyph.Add : Glyph.Play;
-            btnStart.Width = Math.Max(btnStart.PreferredWidth(), S(128));
+            btnStart.Text = busy ? "Add to queue" : "Encode";
+            btnStart.Glyph = busy ? Glyph.Add : null;
+            btnStart.Width = Math.Max(btnStart.PreferredWidth(), S(160));
             tips.SetToolTip(btnStart, busy ? "Queue the new files (the selected ones, or all new ones) for the next run" : "");
             btnStart.Enabled = !busy;
             if (busy) UpdateQueueButton();
@@ -2368,6 +2750,7 @@ namespace EncodeMediaGui
                 chkDelete.Checked = false;
                 chkReplace.Checked = defReplace;
             }
+            RefreshSizes();
         }
 
         private void SetStatus(string text, bool error)
@@ -2428,6 +2811,7 @@ namespace EncodeMediaGui
             public List<SubTrack> Subs = new List<SubTrack>();
             public List<SubTrack> SubFiles = new List<SubTrack>();   // subtitle files added by the user (kept when tracks are read again)
             public List<DiscTitle> Titles = new List<DiscTitle>();   // Blu-ray / DVD only
+            public int Seconds;   // length of the film (of the chosen title on a disc), 0 = unknown
         }
 
         private sealed class DiscTitle
@@ -2537,6 +2921,27 @@ namespace EncodeMediaGui
                 int nSubs = ft.Subs.Count + ft.SubFiles.Count;
                 ft.Item.SubItems[ColSubs].Text = nSubs == 0 ? "none" : CountKept(ft, false) + " of " + nSubs;
             }
+            if (ft == SelectedTracks()) UpdateTrackCounts(ft);
+            RefreshSizes();
+        }
+
+        // "2 of 3 kept" above the track lists
+        private void UpdateTrackCounts(FileTracks ft)
+        {
+            if (lblAudioCount == null) return;
+            bool ready = ft != null && ft.State == 1;
+            lblAudioCount.Text = ready && ft.Audio.Count > 0 ? CountKept(ft, true) + " of " + ft.Audio.Count + " kept" : "";
+            int nSubs = ready ? ft.Subs.Count + ft.SubFiles.Count : 0;
+            lblSubsCount.Text = nSubs > 0 ? CountKept(ft, false) + " of " + nSubs + " kept" : "";
+        }
+
+        // the name in the list without the "[Blu-ray]" note or the extension
+        private static string MovieName(ListViewItem it)
+        {
+            string name = it.Text;
+            int k = name.LastIndexOf("  [");
+            if (k > 0 && name.EndsWith("]")) return name.Substring(0, k);
+            return Path.GetFileNameWithoutExtension(name);
         }
 
         private FileTracks SelectedTracks()
@@ -2555,19 +2960,19 @@ namespace EncodeMediaGui
             lvSubs.Items.Clear();
             FileTracks ft = SelectedTracks();
             bool ready = false;
-            lblTracksFile.Text = lv.SelectedItems.Count == 1 ? "·  " + Path.GetFileNameWithoutExtension(lv.SelectedItems[0].Text) : "";
+            lblTracksFile.Text = lv.SelectedItems.Count == 1 ? "of " + MovieName(lv.SelectedItems[0]) : "";
             bool hasTitles = ft != null && ft.Titles.Count > 1 && lv.SelectedItems.Count == 1;
             if (btnTitle.Visible != hasTitles) btnTitle.Visible = hasTitles;
             if (hasTitles)
             {
                 DiscTitle cur = CurrentTitle((string)lv.SelectedItems[0].Tag, ft);
-                if (cur != null) lblTracksFile.Text += "  ·  title " + cur.Number + " of " + ft.Titles.Count + (cur.Main ? " (main)" : "");
+                if (cur != null) lblTracksFile.Text += ", title " + cur.Number + " of " + ft.Titles.Count + (cur.Main ? " (main)" : "");
                 btnTitle.Enabled = ft.State != 0 && !IsLocked((string)lv.SelectedItems[0].Tag);
             }
             if (lv.SelectedItems.Count == 0)
-                lblTracks.Text = "Select a file in the queue to choose which audio and subtitle tracks to keep.";
+                lblTracks.Text = lv.Items.Count == 0 ? "The audio and subtitle tracks of the selected movie show here." : "Select a movie to choose which audio and subtitle tracks to keep.";
             else if (lv.SelectedItems.Count > 1)
-                lblTracks.Text = "Select a single file to see and change its tracks.";
+                lblTracks.Text = "Select a single movie to see and change its tracks.";
             else if (ft == null || ft.State == 0)
                 lblTracks.Text = "Reading the tracks…";
             else if (ft.State == 2)
@@ -2575,7 +2980,7 @@ namespace EncodeMediaGui
             else
             {
                 ready = true;
-                lblTracks.Text = "Tick the tracks to keep. Unticked tracks are left out of the encode.";
+                lblTracks.Text = "Tick the tracks to keep; unticked tracks are left out. Click a track's name to highlight it and choose its audio output.";
                 foreach (AudioTrack t in ft.Audio)
                 {
                     string title = t.Title;
@@ -2616,15 +3021,12 @@ namespace EncodeMediaGui
                     it.Checked = t.Keep;
                     lvSubs.Items.Add(it);
                 }
-                if (ft.Audio.Count == 0) lblAudio.Text = "Audio tracks (this file has none)";
-                if (ft.Subs.Count == 0 && ft.SubFiles.Count == 0) lblSubs.Text = "Subtitle tracks (this file has none)";
             }
-            if (ready)
-            {
-                if (ft.Audio.Count > 0) lblAudio.Text = "Audio tracks";
-                if (ft.Subs.Count + ft.SubFiles.Count > 0) lblSubs.Text = "Subtitle tracks";
-            }
-            else { lblAudio.Text = "Audio tracks"; lblSubs.Text = "Subtitle tracks"; }
+            lblAudio.Text = "Audio";
+            lblSubs.Text = ready && ft.Subs.Count + ft.SubFiles.Count == 0 ? "Subtitles: none in this movie" : "Subtitles";
+            if (ready && ft.Audio.Count == 0) lblTracksFile.Text += " (none in this movie)";
+            UpdateTrackCounts(ready ? ft : null);
+            FitRowColumns();
             showing = false;
             UpdateTrackControls(ready);
         }
@@ -2934,6 +3336,7 @@ namespace EncodeMediaGui
                 foreach (ListViewItem it in lv.Items) { if (IsLocked((string)it.Tag)) continue; SetFileQuality(it, q); n++; }
                 if (n > 0) SetStatus("Quality " + name + " set for " + (IsRunning() ? n + " file(s) not in the running encode." : "all " + n + " file(s)."), false);
             }
+            RefreshSizes();
             SaveSettings();
         }
 
@@ -2966,6 +3369,7 @@ namespace EncodeMediaGui
             }
             if (n > 0) SetStatus("Resolution " + ResolutionKeys[r] + " set for " + n + (sel ? " selected file(s)" : IsRunning() ? " file(s) not in the running encode" : " file(s)") +
                 (IsRunning() && sel ? " (files being encoded keep theirs)." : "."), false);
+            RefreshSizes();
             SaveSettings();
         }
 
@@ -2983,7 +3387,7 @@ namespace EncodeMediaGui
         // Shows the quality of the selected file(s) in the dropdown without changing anything.
         private void SyncQualityToSelection()
         {
-            lblQualityHint.Text = "Quality  ·  " + (lv.SelectedItems.Count > 0 ? lv.SelectedItems.Count + " selected" : "all files");
+            UpdateQualityHint();
             if (lv.SelectedItems.Count == 0) return;
             syncingQuality = true;
             try
@@ -2994,6 +3398,7 @@ namespace EncodeMediaGui
                 if (QualityOf(path) == AvgBitrate) { bitrateKbps = KbpsOf(path); txtKbps.Text = bitrateKbps.ToString(); }
             }
             finally { syncingQuality = false; }
+            UpdateQualityHint();
         }
 
         // ---- reading the tracks of the files in the background (one file at a time)
@@ -3026,19 +3431,21 @@ namespace EncodeMediaGui
                 int nl = path.IndexOf('\n');
                 if (nl >= 0) { int.TryParse(path.Substring(nl + 1), out title); path = path.Substring(0, nl); }
                 string error = null;
+                int secs = 0;
                 List<AudioTrack> audio = new List<AudioTrack>();
                 List<SubTrack> subs = new List<SubTrack>();
                 List<DiscTitle> titles = new List<DiscTitle>();
-                try { ProbeTracks(path, title, out error, audio, subs, titles); }
+                try { ProbeTracks(path, title, out error, out secs, audio, subs, titles); }
                 catch (Exception ex) { error = ex.Message; }
                 string p = path;
                 string err = error;
-                try { BeginInvoke(new MethodInvoker(delegate { ApplyProbe(p, audio, subs, titles, err); })); }
+                int sc = secs;
+                try { BeginInvoke(new MethodInvoker(delegate { ApplyProbe(p, audio, subs, titles, sc, err); })); }
                 catch { }
             }
         }
 
-        private void ApplyProbe(string path, List<AudioTrack> audio, List<SubTrack> subs, List<DiscTitle> titles, string error)
+        private void ApplyProbe(string path, List<AudioTrack> audio, List<SubTrack> subs, List<DiscTitle> titles, int seconds, string error)
         {
             FileTracks ft;
             if (!tracks.TryGetValue(path, out ft)) return; // removed from the list meanwhile
@@ -3046,8 +3453,9 @@ namespace EncodeMediaGui
             {
                 ft.Titles = titles;
                 DiscTitle cur = CurrentTitle(path, ft);
-                if (cur != null && cur.Bytes > 0 && ft.Item != null) { ft.Item.SubItems[1].Text = FormatSize(cur.Bytes); UpdateTotals(); }
+                if (cur != null && cur.Bytes > 0 && ft.Item != null) { fileSize[path] = cur.Bytes; ft.Item.SubItems[1].Text = FormatSize(cur.Bytes); UpdateTotals(); }
             }
+            if (seconds > 0) ft.Seconds = seconds;
             if (error != null)
             {
                 ft.State = 2;
@@ -3064,6 +3472,7 @@ namespace EncodeMediaGui
             }
             RefreshRow(ft);
             if (lv.SelectedItems.Count == 1 && ft.Item == lv.SelectedItems[0]) ShowTracks();
+            RefreshSizes();
             UpdateTrackControls(SelectedTracks() != null && SelectedTracks().State == 1);
             if (error != null) SetStatus("Could not read the tracks of " + Path.GetFileName(path) + ": " + error, true);
         }
@@ -3076,9 +3485,10 @@ namespace EncodeMediaGui
         }
 
         // Asks Encode-Media.ps1 for the audio and subtitle tracks of one file (it knows where ffprobe is).
-        private void ProbeTracks(string path, int title, out string error, List<AudioTrack> audio, List<SubTrack> subs, List<DiscTitle> titles)
+        private void ProbeTracks(string path, int title, out string error, out int seconds, List<AudioTrack> audio, List<SubTrack> subs, List<DiscTitle> titles)
         {
             error = null;
+            seconds = 0;
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = "powershell.exe";
             psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File " + Quote(ScriptPath()) + " -ListAudio -InputFile " + Quote(path) +
@@ -3108,6 +3518,7 @@ namespace EncodeMediaGui
             {
                 string[] f = raw.Split(new char[] { '|' });
                 if (f[0] == "ERROR") { error = f.Length > 1 ? f[1] : "unknown error"; return; }
+                if (f[0] == "DUR" && f.Length >= 2) { int.TryParse(f[1], out seconds); continue; }
                 if (f[0] == "TITLE" && f.Length >= 6)
                 {
                     DiscTitle d = new DiscTitle();
@@ -3189,6 +3600,7 @@ namespace EncodeMediaGui
             }
             if (btnTheme != null) btnTheme.Glyph = useDark ? Glyph.Sun : Glyph.Moon;
             if (lblStatus != null) lblStatus.ForeColor = (lblStatus.Tag as string) == "error" ? T.Bad : T.Muted;
+            ThemeLogWindow();
             ResumeLayout(true);
             if (IsHandleCreated) ApplyNativeTheme();
             Invalidate(true);
@@ -3200,7 +3612,8 @@ namespace EncodeMediaGui
             {
                 string tag = c.Tag as string;
                 Color inner = surface;
-                if (c is Card || c is Bar) { c.BackColor = T.Card; inner = T.Card; }
+                if (c is Bar && ((Bar)c).UseBack) { c.BackColor = T.Back; inner = T.Back; }
+                else if (c is Card || c is Bar) { c.BackColor = T.Card; inner = T.Card; }
                 else if (c is FieldBox) { c.BackColor = T.Field; inner = T.Field; }
                 else if (tag == "divider") c.BackColor = T.Border;
                 else if (c is Label)
@@ -3221,51 +3634,180 @@ namespace EncodeMediaGui
             }
         }
 
+        // Each row is drawn whole with its first column (the other columns are 0 wide and only hold data).
         private void DrawCell(object sender, DrawListViewSubItemEventArgs e)
         {
+            if (e.ColumnIndex != 0) return;
             ListView l = (ListView)sender;
-            Graphics g = e.Graphics;
+            Rectangle r = new Rectangle(0, e.Bounds.Y, Math.Max(e.Bounds.Width, l.ClientSize.Width), e.Bounds.Height);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            if (l == lv) DrawMovieRow(e.Graphics, e.Item, r);
+            else DrawTrackRow(l, e.Graphics, e.Item, r);
+        }
+
+        private Font rowNameFont, rowSmallFont, rowStrikeFont, rowSizeFont, rowNumFont;
+
+        private void MakeRowFonts()
+        {
+            if (rowNameFont != null) return;
+            rowNameFont = new Font("Segoe UI", 9.75f);
+            rowSmallFont = new Font("Segoe UI", 8.25f);
+            rowStrikeFont = new Font("Segoe UI", 8.25f, FontStyle.Strikeout);
+            rowSizeFont = Ui.MakeFont("Bahnschrift SemiBold", 11.5f, UiFontSemibold, FontStyle.Regular);
+            rowNumFont = new Font(UiFontSemibold, 9f);
+        }
+
+        private const TextFormatFlags RowText = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
+            TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter;
+        private const TextFormatFlags RowMeasure = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+
+        // name and what it gets (or its status) on the first line, a bar under it: the whole bar is the original size,
+        // the filled part the size after encoding; the sizes in numbers on the right
+        private void DrawMovieRow(Graphics g, ListViewItem it, Rectangle r)
+        {
+            MakeRowFonts();
             Palette p = T;
-            Rectangle r = e.Bounds;
-            if (e.ColumnIndex == 0) r = new Rectangle(e.Bounds.X, e.Bounds.Y, e.Header.Width, e.Bounds.Height);
-            bool sel = e.Item.Selected;
+            string path = (string)it.Tag;
+            bool sel = it.Selected;
+            Color back = sel ? p.Sel : lv.BackColor;
+            using (SolidBrush b = new SolidBrush(back)) g.FillRectangle(b, r);
+            using (Pen line = new Pen(p.Line)) g.DrawLine(line, r.Left, r.Bottom - 1, r.Right, r.Bottom - 1);
+            if (sel) using (SolidBrush b = new SolidBrush(p.Accent)) g.FillRectangle(b, r.X, r.Y, S(3), r.Height - 1);
+
+            int left = r.X + S(28), right = r.Right - S(24);
+            int sizeW = S(84);
+            int barRight = right - sizeW - S(22);
+            Rectangle line1 = new Rectangle(left, r.Y + S(9), Math.Max(0, barRight - left), S(22));
+
+            long src = SourceBytes(path);
+            long actual = ActualBytes(path);
+            long est = actual >= 0 ? actual : EstimateBytes(path);
+            int st;
+            bool hasSt = fileState.TryGetValue(path, out st);
+            FileTracks ft;
+            tracks.TryGetValue(path, out ft);
+
+            // the status while / after encoding, a warning, or what the movie will get
+            string meta;
+            Color metaColor = p.Muted;
+            string statusText = it.SubItems[ColStatus].Text;
+            if (hasSt && statusText.Length > 0) { meta = statusText; metaColor = StatusColor(st); }
+            else if (ft != null && ft.State == 1 && ft.Audio.Count > 0 && CountKept(ft, true) == 0) { meta = "Tick an audio track to include it"; metaColor = p.Warn; }
+            else if (ft == null || ft.State == 0) meta = "Reading the tracks…";
+            else
+            {
+                int q = QualityOf(path);
+                meta = (q == AvgBitrate ? KbpsOf(path) + " kbps" : QualityKeysText[q]) + ", " + ResolutionKeys[ResOf(path)];
+                if (ft.State == 1)
+                {
+                    meta += ", audio " + it.SubItems[ColAudio].Text;
+                    int nSubs = ft.Subs.Count + ft.SubFiles.Count;
+                    if (nSubs > 0) meta += ", subtitles " + CountKept(ft, false) + " of " + nSubs;
+                }
+            }
+            int metaW = Math.Min(TextRenderer.MeasureText(g, meta, lv.Font, Size.Empty, RowMeasure).Width + S(2), line1.Width * 60 / 100);
+            Rectangle mr = new Rectangle(line1.Right - metaW, line1.Y, metaW, line1.Height);
+            TextRenderer.DrawText(g, meta, lv.Font, mr, metaColor, RowText | TextFormatFlags.Right);
+
+            // the name, and for a disc its kind (muted)
+            string name = MovieName(it), kind = "";
+            int k = it.Text.LastIndexOf("  [");
+            if (k > 0 && it.Text.EndsWith("]")) kind = it.Text.Substring(k + 3, it.Text.Length - k - 4);
+            int room = Math.Max(0, mr.X - S(16) - left);
+            int nw = Math.Min(TextRenderer.MeasureText(g, name, rowNameFont, Size.Empty, RowMeasure).Width + S(2), room);
+            TextRenderer.DrawText(g, name, rowNameFont, new Rectangle(left, line1.Y, nw, line1.Height), p.Text, RowText);
+            if (kind.Length > 0 && room - nw > S(40))
+                TextRenderer.DrawText(g, kind, lv.Font, new Rectangle(left + nw + S(6), line1.Y + S(1), room - nw - S(6), line1.Height), p.Muted, RowText);
+
+            // the bar
+            int barH = S(6);
+            Rectangle bar = new Rectangle(left, r.Y + S(38), Math.Max(0, barRight - left), barH);
+            Ui.Fill(g, bar, barH / 2, p.SrcBar);
+            if (src > 0 && est >= 0)
+            {
+                int w = (int)Math.Round(bar.Width * Math.Min(1.0, (double)est / src));
+                if (w > 0) Ui.Fill(g, new Rectangle(bar.X, bar.Y, Math.Max(w, barH), barH), barH / 2, p.Keep);
+            }
+            // the encode of this movie: a thin line under the bar
+            if (hasSt && st == StRunning && path.Equals(currentPath, StringComparison.OrdinalIgnoreCase) && runPct >= 0)
+            {
+                int w = (int)Math.Round(bar.Width * Math.Min(100.0, runPct) / 100.0);
+                if (w > 0) using (SolidBrush b = new SolidBrush(p.AccentText)) g.FillRectangle(b, bar.X, bar.Bottom + S(4), w, Math.Max(2, S(2)));
+            }
+
+            // the sizes: the original struck through over the size after encoding, or just the original
+            Rectangle s1 = new Rectangle(right - sizeW, r.Y + S(9), sizeW, S(18));
+            Rectangle s2 = new Rectangle(right - sizeW, r.Y + S(27), sizeW, S(24));
+            TextFormatFlags rf = RowText | TextFormatFlags.Right;
+            if (src > 0 && est >= 0)
+            {
+                TextRenderer.DrawText(g, ShortSize(src), rowStrikeFont, s1, p.Faint, rf);
+                TextRenderer.DrawText(g, ShortSize(est), rowSizeFont, s2, p.Keep, rf);
+            }
+            else
+            {
+                TextRenderer.DrawText(g, src > 0 ? ShortSize(src) : "", rowSmallFont, s1, p.Muted, rf);
+                TextRenderer.DrawText(g, "–", rowSizeFont, s2, p.Faint, rf);
+            }
+        }
+
+        private static readonly string[] QualityKeysText = { "Low 2–3 Mbps", "Medium 3–5 Mbps", "High 5–8 Mbps", "Very high 8–10 Mbps" };
+
+        // a tick box, the number, "English, TrueHD 7.1" with its title, and a tag on the right (the audio output / subtitle format)
+        private void DrawTrackRow(ListView l, Graphics g, ListViewItem it, Rectangle r)
+        {
+            MakeRowFonts();
+            Palette p = T;
+            bool sel = it.Selected;   // highlighted (audio: the output choice applies to these)
             Color back = sel ? p.AccentSoft : l.BackColor;
             using (SolidBrush b = new SolidBrush(back)) g.FillRectangle(b, r);
-            if (!sel) using (Pen line = new Pen(p.Line)) g.DrawLine(line, r.Left, r.Bottom - 1, r.Right, r.Bottom - 1);
+            using (Pen line = new Pen(p.Line)) g.DrawLine(line, r.Left, r.Bottom - 1, r.Right, r.Bottom - 1);
 
-            bool trackList = l.CheckBoxes;
-            bool locked = trackList && !tracksEditable;
-            bool dim = (trackList && !e.Item.Checked) || locked;
-            Color fg = dim ? p.Muted : p.Text;
-            int pad = Ui.S(10);
-            if (e.ColumnIndex == 0 && trackList)
+            bool locked = !tracksEditable;
+            bool dim = !it.Checked || locked;
+            int box = S(16);
+            Rectangle cb = new Rectangle(r.X + S(4), r.Y + (r.Height - box) / 2, box, box);
+            Ui.DrawCheck(g, cb, it.Checked, !locked);
+            int x = cb.Right + S(12);
+            TextRenderer.DrawText(g, it.Text, rowNumFont, new Rectangle(x, r.Y, S(22), r.Height), dim ? p.Faint : p.Text, RowText);
+            x += S(26);
+
+            AudioTrack a = it.Tag as AudioTrack;
+            SubTrack s = it.Tag as SubTrack;
+            string tag, desc, title;
+            Color tagColor = p.Muted;
+            if (a != null)
             {
-                int box = Ui.S(16);
-                Rectangle cb = new Rectangle(r.X + Ui.S(4), r.Y + (r.Height - box) / 2, box, box);
-                Ui.DrawCheck(g, cb, e.Item.Checked, !locked);
-                pad = Ui.S(4) + box + Ui.S(8);
+                tag = it.Checked ? OutputText(a) : "left out";
+                if (it.Checked && Converted(a)) tagColor = p.Keep;
+                desc = LangName(a.Language) + ", " + CodecName(a.Codec) + " " + ChannelText(a.Channels) + (a.IsDefault ? ", default" : "");
+                title = a.Title;
             }
-
-            string text = e.SubItem.Text;
-            if (string.IsNullOrEmpty(text)) return;
-            TextFormatFlags f = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
-
-            // coloured labels: quality and status in the queue, output in the audio list
-            Color pill = Color.Empty;
-            if (l == lv && e.ColumnIndex == ColStatus) pill = e.SubItem.ForeColor;
-            else if (l == lv && e.ColumnIndex == ColQuality) pill = p.Muted;
-            else if (l == lvAudio && e.ColumnIndex == 4 && !dim) pill = text.StartsWith("copy", StringComparison.OrdinalIgnoreCase) ? p.Muted : p.Running;
-            if (!pill.IsEmpty)
+            else if (s != null)
             {
-                Ui.DrawPill(g, new Rectangle(r.X + Ui.S(6), r.Y, r.Width - Ui.S(10), r.Height), text, l.Font, pill, back);
-                return;
+                tag = CodecName(s.Codec) + (s.File != null ? " file" : "");
+                desc = LangName(s.Language) + (s.IsForced ? ", forced" : "") + (s.IsDefault ? ", default" : "");
+                title = s.File != null ? Path.GetFileName(s.File) : s.Title;
             }
+            else { tag = ""; desc = it.Text; title = ""; }
+            if (dim) tagColor = p.Faint;
 
-            if (l == lv && e.ColumnIndex != 0) fg = p.Muted;
-            if (e.Header.TextAlign == HorizontalAlignment.Right) f |= TextFormatFlags.Right;
-            Rectangle tr = new Rectangle(r.X + pad, r.Y, Math.Max(0, r.Width - pad - Ui.S(8)), r.Height);
-            TextRenderer.DrawText(g, text, l.Font, tr, fg, f);
+            int right = r.Right - S(6);
+            if (tag.Length > 0)
+            {
+                Size ts = TextRenderer.MeasureText(g, tag, rowSmallFont, Size.Empty, RowMeasure);
+                Rectangle tr = new Rectangle(right - ts.Width - S(16), r.Y + (r.Height - S(20)) / 2, ts.Width + S(16), S(20));
+                Ui.Stroke(g, tr, S(4), Ui.Mix(tagColor, back, 0.45f), 1f);
+                TextRenderer.DrawText(g, tag, rowSmallFont, tr, tagColor, RowText | TextFormatFlags.HorizontalCenter);
+                right = tr.X - S(12);
+            }
+            int room = Math.Max(0, right - x);
+            int dw = Math.Min(TextRenderer.MeasureText(g, desc, l.Font, Size.Empty, RowMeasure).Width + S(2), room);
+            TextRenderer.DrawText(g, desc, l.Font, new Rectangle(x, r.Y, dw, r.Height), dim ? p.Muted : p.Text, RowText);
+            if (!string.IsNullOrEmpty(title) && room - dw > S(30))
+                TextRenderer.DrawText(g, title, l.Font, new Rectangle(x + dw + S(8), r.Y, room - dw - S(8), r.Height), p.Faint, RowText);
         }
+
 
         private void DrawHeader(object sender, DrawListViewColumnHeaderEventArgs e)
         {
@@ -3296,7 +3838,7 @@ namespace EncodeMediaGui
             {
                 int on = dark ? 1 : 0;
                 if (DwmSetWindowAttribute(Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(Handle, 19, ref on, 4);
-                int caption = T.Card.R | (T.Card.G << 8) | (T.Card.B << 16);
+                int caption = T.Back.R | (T.Back.G << 8) | (T.Back.B << 16);   // the same colour as the header under it
                 DwmSetWindowAttribute(Handle, 35, ref caption, 4);
                 SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);   // NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
             }
@@ -3317,7 +3859,7 @@ namespace EncodeMediaGui
                 try
                 {
                     // null = back to the normal Windows look
-                    if (c is ListView || c is Card || (c is TextBox && ((TextBox)c).Multiline))
+                    if (c is ListView || c is Card || (c is Bar && ((Bar)c).AutoScroll) || (c is TextBox && ((TextBox)c).Multiline))
                     {
                         SetWindowTheme(c.Handle, dark ? "DarkMode_Explorer" : "Explorer", null);
                         if (c is ListView)
@@ -3853,30 +4395,34 @@ namespace EncodeMediaGui
         public Color Back, Card, Field, Hover, Border, Line, Text, Muted, Faint;
         public Color Accent, AccentHover, AccentSoft, AccentText, OnAccent, Track, Knob;
         public Color Running, Good, Bad, Warn;
+        public Color Sel, SrcBar, Keep;   // selected row, the original-size bar, the size after encoding
 
         public static readonly Palette Dark = new Palette
         {
-            // near-black slate with a violet accent, matching the logo
-            Back = Color.FromArgb(9, 10, 15),
-            Card = Color.FromArgb(17, 19, 27),
-            Field = Color.FromArgb(25, 28, 39),
-            Hover = Color.FromArgb(32, 35, 49),
-            Border = Color.FromArgb(38, 42, 58),
-            Line = Color.FromArgb(27, 30, 41),
-            Text = Color.FromArgb(234, 236, 243),
-            Muted = Color.FromArgb(150, 155, 175),
-            Faint = Color.FromArgb(98, 103, 122),
-            Accent = Color.FromArgb(124, 92, 246),
-            AccentHover = Color.FromArgb(145, 118, 250),
-            AccentSoft = Color.FromArgb(38, 32, 68),
-            AccentText = Color.FromArgb(184, 166, 255),
+            // graphite with a purple accent, matching the logo
+            Back = Color.FromArgb(21, 23, 27),
+            Card = Color.FromArgb(28, 31, 36),
+            Field = Color.FromArgb(35, 39, 46),
+            Hover = Color.FromArgb(43, 47, 56),
+            Border = Color.FromArgb(46, 50, 58),
+            Line = Color.FromArgb(36, 39, 45),
+            Text = Color.FromArgb(233, 235, 238),
+            Muted = Color.FromArgb(141, 148, 158),
+            Faint = Color.FromArgb(98, 104, 114),
+            Accent = Color.FromArgb(139, 108, 240),
+            AccentHover = Color.FromArgb(157, 130, 246),
+            AccentSoft = Color.FromArgb(46, 39, 74),
+            AccentText = Color.FromArgb(188, 168, 255),
             OnAccent = Color.White,
-            Track = Color.FromArgb(46, 50, 68),
-            Knob = Color.FromArgb(205, 208, 220),
-            Running = Color.FromArgb(167, 139, 250),
-            Good = Color.FromArgb(88, 200, 128),
+            Track = Color.FromArgb(56, 61, 71),
+            Knob = Color.FromArgb(205, 209, 216),
+            Running = Color.FromArgb(188, 168, 255),
+            Good = Color.FromArgb(93, 199, 140),
             Bad = Color.FromArgb(240, 112, 112),
-            Warn = Color.FromArgb(232, 184, 90)
+            Warn = Color.FromArgb(230, 162, 60),
+            Sel = Color.FromArgb(35, 37, 47),
+            SrcBar = Color.FromArgb(52, 56, 65),
+            Keep = Color.FromArgb(169, 140, 255)
         };
 
         public static readonly Palette Light = new Palette
@@ -3900,7 +4446,10 @@ namespace EncodeMediaGui
             Running = Color.FromArgb(37, 99, 235),
             Good = Color.FromArgb(20, 135, 70),
             Bad = Color.FromArgb(200, 40, 40),
-            Warn = Color.FromArgb(166, 106, 6)
+            Warn = Color.FromArgb(166, 106, 6),
+            Sel = Color.FromArgb(234, 239, 252),
+            SrcBar = Color.FromArgb(222, 225, 232),
+            Keep = Color.FromArgb(37, 99, 235)
         };
     }
 
@@ -3937,6 +4486,14 @@ namespace EncodeMediaGui
             }
             Font f;
             if (!iconFonts.TryGetValue(size, out f)) { f = new Font(iconFamily, size); iconFonts[size] = f; }
+            return f;
+        }
+
+        // a font, or the fallback when the family isn't installed (Windows then substitutes another one silently)
+        internal static Font MakeFont(string family, float size, string fallback, FontStyle style)
+        {
+            Font f = new Font(family, size, style);
+            if (!string.Equals(f.Name, family, StringComparison.OrdinalIgnoreCase)) { f.Dispose(); f = new Font(fallback, size, style); }
             return f;
         }
 
@@ -4045,10 +4602,11 @@ namespace EncodeMediaGui
         protected override Color Fill { get { return Ui.P.Field; } }
     }
 
-    // Header and footer strips, with a hairline on one side.
+    // A flat pane (header, footer, the parts of the window) with hairlines on the chosen sides.
+    // UseBack: the window colour instead of the slightly lighter pane colour.
     internal sealed class Bar : Panel
     {
-        public bool BorderTop, BorderBottom;
+        public bool BorderTop, BorderBottom, BorderLeft, UseBack;
 
         public Bar()
         {
@@ -4057,11 +4615,12 @@ namespace EncodeMediaGui
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.Clear(Ui.P.Card);
+            e.Graphics.Clear(UseBack ? Ui.P.Back : Ui.P.Card);
             using (Pen pen = new Pen(Ui.P.Border))
             {
                 if (BorderTop) e.Graphics.DrawLine(pen, 0, 0, Width, 0);
                 if (BorderBottom) e.Graphics.DrawLine(pen, 0, Height - 1, Width, Height - 1);
+                if (BorderLeft) e.Graphics.DrawLine(pen, 0, 0, 0, Height);
             }
         }
     }
@@ -4079,8 +4638,21 @@ namespace EncodeMediaGui
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
 
+        [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+        private static extern int GetWindowLong(IntPtr hwnd, int index);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+        private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+
         protected override void WndProc(ref Message m)
         {
+            // The rows are always fitted to the width, so the list never scrolls sideways: while the window is being
+            // resized the first column can be wider for a moment, and Windows would show a (white) horizontal bar.
+            if (m.Msg == 0x0083 && IsHandleCreated)   // WM_NCCALCSIZE
+            {
+                int style = GetWindowLong(Handle, -16);   // GWL_STYLE
+                if ((style & 0x00100000) != 0) SetWindowLong(Handle, -16, style & ~0x00100000);   // WS_HSCROLL
+            }
             base.WndProc(ref m);
             if (m.Msg != 0x000F || View != View.Details || !IsHandleCreated) return;   // WM_PAINT
             try
@@ -4110,6 +4682,7 @@ namespace EncodeMediaGui
     {
         public BtnKind Kind = BtnKind.Secondary;
         public string Glyph;
+        public int Tone;   // text-only buttons: 0 = normal text, 1 = muted (header links), 2 = accent (Add subtitle file, Change)
         private bool hot, down;
 
         public FlatBtn()
@@ -4157,6 +4730,8 @@ namespace EncodeMediaGui
             {
                 if (on && (hot || down)) bg = p.Hover;
                 if (Kind == BtnKind.Icon && on && !hot) fg = p.Muted;
+                if (Kind == BtnKind.Ghost && on && Tone == 1 && !hot) fg = p.Muted;
+                if (Kind == BtnKind.Ghost && on && Tone == 2) fg = p.AccentText;
             }
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
             int rad = Ui.S(7);
@@ -4218,6 +4793,7 @@ namespace EncodeMediaGui
     internal sealed class ChoiceList : Control
     {
         public bool Segmented;
+        public bool FitText;   // segmented: each part as wide as its text needs, the spare room shared out
         public event EventHandler SelectedIndexChanged;
         private string[] texts = new string[0], hints;
         private int sel = -1, hot = -1;
@@ -4255,7 +4831,22 @@ namespace EncodeMediaGui
             if (Segmented)
             {
                 int inset = Ui.S(3);
-                int w = (Width - inset * 2) / Math.Max(1, texts.Length);
+                int avail = Width - inset * 2;
+                if (FitText && texts.Length > 0)
+                {
+                    using (Font bold = new Font(Font, FontStyle.Bold))
+                    {
+                        int[] tw = new int[texts.Length];
+                        int sum = 0;
+                        for (int j = 0; j < texts.Length; j++) { tw[j] = TextRenderer.MeasureText(texts[j], bold).Width; sum += tw[j]; }
+                        int extra = Math.Max(0, (avail - sum) / texts.Length);
+                        int x = inset;
+                        for (int j = 0; j < i; j++) x += tw[j] + extra;
+                        int wi = i == texts.Length - 1 ? inset + avail - x : tw[i] + extra;
+                        return new Rectangle(x, inset, wi, Height - inset * 2 - 1);
+                    }
+                }
+                int w = avail / Math.Max(1, texts.Length);
                 return new Rectangle(inset + i * w, inset, w, Height - inset * 2 - 1);
             }
             int h = Ui.S(29);
@@ -4391,4 +4982,42 @@ namespace EncodeMediaGui
             else if (bar.Width > 0) using (SolidBrush b = new SolidBrush(p.Accent)) g.FillEllipse(b, new Rectangle(bar.X, bar.Y, h, h));
         }
     }
-}
+    // The big line in the header: plain words and numbers (semibold), the size after encoding in the accent colour.
+    internal sealed class SummaryLine : Control
+    {
+        private string[] texts = new string[0];
+        private int[] kinds = new int[0];   // 0 = words, 1 = number, 2 = number in the accent colour
+        private readonly Font words, nums;
+
+        public SummaryLine()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            words = Ui.MakeFont("Bahnschrift", 19f, "Segoe UI", FontStyle.Regular);
+            nums = Ui.MakeFont("Bahnschrift SemiBold", 19f, "Segoe UI Semibold", FontStyle.Regular);
+        }
+
+        public void Set(string[] t, int[] k)
+        {
+            texts = t;
+            kinds = k;
+            Text = string.Concat(t);
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : Ui.P.Back);
+            TextFormatFlags f = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.Bottom;
+            int x = 0;
+            for (int i = 0; i < texts.Length && x < Width; i++)
+            {
+                Font fo = kinds[i] == 0 ? words : nums;
+                Color c = kinds[i] == 2 ? Ui.P.Keep : (kinds[i] == 0 && texts.Length == 1 ? Ui.P.Muted : Ui.P.Text);
+                // measured with a mark at the end so spaces at the end count
+                int w = TextRenderer.MeasureText(g, texts[i] + "|", fo, Size.Empty, f).Width - TextRenderer.MeasureText(g, "|", fo, Size.Empty, f).Width;
+                TextRenderer.DrawText(g, texts[i], fo, new Rectangle(x, 0, Math.Max(0, Width - x), Height - Ui.S(4)), c, f | TextFormatFlags.EndEllipsis);
+                x += w;
+            }
+        }
+    }}

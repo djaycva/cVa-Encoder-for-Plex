@@ -737,6 +737,7 @@ function Get-AudioFfArgs {
 
 # Prints the audio tracks of the given files as TRACK|number|codec|channels|language|title|default lines (for EncodeMedia.exe).
 # For a Blu-ray / DVD also TITLE|number|label|seconds|bytes|main lines (the titles to choose from; -DiscTitle picks one).
+# DUR|seconds gives the length (used by the app to estimate the encoded size).
 function Invoke-ListAudio {
     try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
     if (-not (Test-Path -LiteralPath $FFprobe)) { [Console]::Out.WriteLine("ERROR|ffprobe was not found: $FFprobe"); exit 1 }
@@ -761,6 +762,14 @@ function Invoke-ListAudio {
             else {
                 $audio = @(Get-AudioStreams $probe); $subs = @(Get-SubStreams $probe)
             }
+            # the length in seconds (for the app's size estimate): the disc title's, or the file's
+            $secs = 0
+            if ($disc) { $secs = [double]$disc.Seconds }
+            else {
+                $d = & $FFprobe -v error -show_entries format=duration -of csv=p=0 -- $probe 2>$null
+                $null = [double]::TryParse(("$d").Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$secs)
+            }
+            [Console]::Out.WriteLine(('DUR|{0}' -f [math]::Round($secs)))
             foreach ($a in @($audio)) {
                 $title = ($a.Title -replace '[\|\r\n\t]', ' ')
                 [Console]::Out.WriteLine(('TRACK|{0}|{1}|{2}|{3}|{4}|{5}' -f $a.Track, $a.Codec, $a.Channels, $a.Lang, $title, $a.Default))
