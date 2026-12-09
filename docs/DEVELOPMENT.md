@@ -92,7 +92,8 @@ Release steps: bump the version in `src\EncodeMedia.cs`, push, tag `vX.Y.Z` and 
 - Dolby Vision: extract RPU (and HDR10+) -> encode -> re-inject -> mux with mkvmerge. Profile 7 (UHD Blu-ray) RPUs are converted to profile 8.1 (`dovi_tool -m 2`), since the output is single-layer.
 - HDR10 static metadata (mastering display, MaxCLL/MaxFALL): checked after every HDR encode; if the encoder did not carry it over, the source values are written into the MKV video track.
 - Source deletion is only done when the video track of the output is as long as the source's (within 2 s); the whole-file length is not used, because audio can run longer than the picture.
-- Per-file audio and subtitle track selection; audio copied or converted to E-AC-3 (max 5.1).
+- Per-file audio and subtitle track selection; each audio track copied or converted to E-AC-3 (640/448/224/128 kbps for 5.1/3-5 ch/stereo/mono) or AAC (ffmpeg's native encoder, 384/320/192/96 kbps), at most 5.1 (`-ac 6`). A track already in the target format with 6 channels or fewer is copied. The app's default for new movies is `DefAudio=copy|eac3|aac` in settings.ini (E-AC-3 leaves AC-3 tracks alone).
+- **Subtitle files**: the 10th field of the file list. After the encode, `Add-ExternalSubs` muxes them in with mkvmerge (`--language`, `--forced-display-flag`, the file name as track name unless track names are removed). `.srt/.ass/.ssa` files that aren't valid UTF-8 get `--sub-charset` with the PC's ANSI code page. The app guesses the language from the name parts after the first dot (`en`, `eng`, `ger`, `English`, `pt-BR`) and keeps added files when a disc title's tracks are read again.
 - Never overwrites outputs or sources; optional source deletion after the output is verified.
 
 ## Command line
@@ -117,17 +118,17 @@ Options of `Encode-Media.ps1`:
 | `-RecycleSource` | Send removed originals to the Recycle Bin; if it can't take one, keep it. |
 | `-DiscTitle <n>` | Blu-ray / DVD title to encode (0 = main title). |
 | `-KeepTags`, `-KeepChapters`, `-KeepCover`, `-KeepTrackNames` | Keep what is removed by default. |
-| `-AudioMode Copy\|Eac3`, `-AudioTracks 1,3` | Audio handling and which tracks to keep. |
+| `-AudioMode Copy\|Eac3\|Aac`, `-AudioTracks 1,3` | Audio handling and which tracks to keep. |
 | `-ListAudio` | Print the titles, audio and subtitle tracks of `-InputFile` and exit (used by the app). |
 | `-GuiMode` | Print `@@` progress lines for the app. |
 
 The app passes a file list with one tab-separated line per movie:
 
 ```
-path  audio  subs  convert  quality  1080p|720p  delete|keep  replace|""  discTitle|""
+path  audio  subs  convert  quality  1080p|720p  delete|keep  replace|""  discTitle|""  subtitleFiles|""
 ```
 
-`audio` / `subs` are comma-separated track numbers, `convert` the audio tracks to turn into E-AC-3.
+`audio` / `subs` are comma-separated track numbers. `convert` lists the audio tracks to convert, each as `number:eac3` or `number:aac` (a bare number means E-AC-3), e.g. `1:aac,3:eac3`. `subtitleFiles` is `path*language*forced`, several joined with `|`, e.g. `D:\Film.en.srt*en*0`.
 
 ### Testing hooks
 

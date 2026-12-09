@@ -7,7 +7,7 @@ Shrink your Plex movie library without losing what matters. cVa Encoder for Plex
 - **Fast:** uses the video encoder on your GPU, NVIDIA (NVENC) or Intel Quick Sync, or the CPU (x265) on any PC
 - **HDR kept:** Dolby Vision (profile 7 discs converted to 8.1, which Plex plays), HDR10+ and HDR10
 - **Predictable sizes:** quality presets aimed at a bitrate range, or a fixed average bitrate
-- **Your tracks only:** tick the audio and subtitle tracks to keep in each movie; audio can be copied or converted to E-AC-3 5.1
+- **Your tracks only:** tick the audio and subtitle tracks to keep in each movie; audio can be copied or converted to E-AC-3 or AAC, and you can add your own subtitle files (.srt and others)
 - **Blu-ray and DVD:** encodes disc folders, discs in a drive and `.iso` images, picking the main title for you (or the one you choose)
 - **Clean files:** optionally removes tags, chapters, cover art and track names
 - **Tidy library:** optionally replaces each original with its encoded file, sending the original to the Recycle Bin
@@ -43,7 +43,8 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 1. **Choose where to save.** Under *Save to* on the right, click **Change** and pick a folder, such as a new folder in your Plex movies library. Use a different folder from the originals: files are never overwritten, so a movie that is already an `.mkv` in that same folder would be skipped.
 2. **Add movies.** Click **Add files** or **Add folder**, or drag movies or folders onto the queue. Supported: `.mkv .mp4 .mov .m4v .avi .ts .m2ts .wmv .webm`, plus Blu-ray and DVD discs (see below).
 3. **Tick the tracks to keep.** Click a movie in the queue. Its audio and subtitle tracks appear in *Tracks* below. **Nothing is ticked at first.** Tick at least one audio track for every movie, plus any subtitles you want (**Select all** above each list ticks every track; press it again to clear them). Unticked tracks are left out.
-   - To convert an audio track (for example TrueHD or DTS) to E-AC-3 5.1, which most devices play directly, highlight it and click **Convert highlighted audio to E-AC-3 5.1 / copy**.
+   - **Audio output:** each audio track is copied as it is, or converted to **E-AC-3** or **AAC** (at most 5.1; 7.1 is downmixed, stereo stays stereo). Highlight one or more audio tracks, then choose **Copy**, **E-AC-3** or **AAC** under the list (*Highlighted audio*). The *Output* column shows the result. Converting TrueHD or DTS to E-AC-3 makes a track most devices play directly; AAC suits phones, tablets and web browsers. A track that is already in the chosen format (5.1 or less) is copied. Settings chooses what new movies start with.
+   - **Add subtitle file:** adds a subtitle file (`.srt`, `.ass`, `.ssa` or `.sup`) to the selected movie as an extra subtitle track. The app reads the language and "forced" from the file name where it can (for example `Film (2012).en.forced.srt`) and asks you to confirm them. Added files show as **+** with *file* under *Flags*; untick one to leave it out, or highlight it and press **Delete** to remove it. `.srt` files that aren't UTF-8 are read in your PC's code page, so accented letters come out right.
 4. **Pick a quality** (see the table below). With no movie selected, the choice applies to every movie. With movies selected, it applies only to those, so each movie can have its own quality.
 5. **Pick a resolution:** 1080p or 720p. Like the quality, it applies to the selected movies, or to all of them when none is selected; 720p shows next to the quality in the queue. Larger pictures are scaled down; smaller ones are never scaled up.
 6. **Leave the encoder on Auto** unless you have a reason not to (see [Other options](#other-options)).
@@ -87,6 +88,7 @@ Before each movie, the presets spend 1-2 minutes encoding short samples. This fi
 
 The gear button opens **Settings**, where you choose what the app starts with:
 - **Tracks of new movies:** tick all audio tracks and/or all subtitle tracks automatically when a movie is added (otherwise nothing is ticked).
+- **Audio of new movies:** *Copy* (passthrough, the default), *E-AC-3* (converts every track that isn't already E-AC-3 or AC-3) or *AAC* (converts every track that isn't already AAC). You can still change each track in the main window.
 - **Quality** and **Resolution** for new movies (including an average bitrate in kbps), and the **Encoder** the app starts with.
 - **Keep from the original:** tags, chapters, cover art and attachments, track names. Ticked items are kept; the rest are removed.
 - **Save to:** the default output folder. Leave it empty to start with the folder you used last.

@@ -83,6 +83,10 @@ namespace EncodeMediaGui
         private static readonly string[] EncoderKeys = { "Auto", "NVENC", "QSV", "CPU" };
         private static readonly string[] EncoderNames = { "Auto", "NVIDIA", "Intel", "CPU" };
         private int defEncoder;
+        // audio output of a track: 0 = copy (passthrough), 1 = E-AC-3, 2 = AAC
+        private static readonly string[] AudioOutNames = { "Copy", "E-AC-3", "AAC" };
+        private static readonly string[] AudioOutKeys = { "copy", "eac3", "aac" };
+        private int defAudioOut;
         private Label delHint;
         private string updateUrl;
         private int defaultQuality = 2;     // High
@@ -112,7 +116,9 @@ namespace EncodeMediaGui
         private ToggleSwitch chkTags, chkChapters, chkCover, chkNames;
         private ListView lvAudio, lvSubs;
         private Label lblTracks, lblAudio, lblSubs;
-        private FlatBtn btnConvert;
+        private FlatBtn btnAddSub;
+        private ChoiceList cmbAudioOut;
+        private bool settingAudioOut;
         private bool showing;
         private ListViewItem firstNewItem;
         private readonly Dictionary<string, FileTracks> tracks = new Dictionary<string, FileTracks>(StringComparer.OrdinalIgnoreCase);
@@ -455,7 +461,7 @@ namespace EncodeMediaGui
             SetupList(lvAudio, 30);
             lvAudio.ItemCheck += OnTrackCheck;
             lvAudio.ItemChecked += OnAudioChecked;
-            lvAudio.SelectedIndexChanged += delegate { UpdateConvertButton(); };
+            lvAudio.SelectedIndexChanged += delegate { UpdateAudioOut(); };
             lvAudio.Resize += delegate { FitLastColumn(lvAudio); };
             lblAudio = SectionLabel("Audio tracks");
             btnAllAudio = SmallBtn("Select all");
@@ -473,17 +479,43 @@ namespace EncodeMediaGui
             lvSubs.ItemCheck += OnTrackCheck;
             lvSubs.ItemChecked += OnSubChecked;
             lvSubs.Resize += delegate { FitLastColumn(lvSubs); };
+            lvSubs.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Delete) RemoveSubFiles(); };
             lblSubs = SectionLabel("Subtitle tracks");
             btnAllSubs = SmallBtn("Select all");
             btnAllSubs.Click += delegate { TickAll(lvSubs); };
             g.Controls.Add(Stack(HeadRow(lblSubs, btnAllSubs), lvSubs, new Padding(S(8), 0, 0, 0)), 1, 2);
 
-            btnConvert = Btn("Convert highlighted audio to E-AC-3 5.1 / copy", Glyph.Switch, BtnKind.Ghost);
-            btnConvert.Margin = new Padding(0, S(6), 0, 0);
-            btnConvert.Enabled = false;
-            btnConvert.Click += delegate { ToggleConvert(); };
-            g.Controls.Add(btnConvert, 0, 3);
-            g.SetColumnSpan(btnConvert, 2);
+            // under the audio list: the output of the highlighted audio tracks
+            TableLayoutPanel ao = Grid(2, 1);
+            ao.AutoSize = true;
+            ao.Dock = DockStyle.Fill;
+            ao.Margin = new Padding(0, S(6), S(8), 0);
+            ao.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            ao.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            Label aoLbl = new Label();
+            aoLbl.Text = "Highlighted audio";
+            aoLbl.Tag = "muted";
+            aoLbl.AutoSize = true;
+            aoLbl.Anchor = AnchorStyles.Left;
+            aoLbl.Margin = new Padding(0, 0, S(10), 0);
+            cmbAudioOut = new ChoiceList();
+            cmbAudioOut.Segmented = true;
+            cmbAudioOut.SetItems(AudioOutNames, null);
+            cmbAudioOut.Width = S(240);
+            cmbAudioOut.Anchor = AnchorStyles.Left;
+            cmbAudioOut.Margin = new Padding(0);
+            cmbAudioOut.Enabled = false;
+            cmbAudioOut.SelectedIndexChanged += delegate { if (!settingAudioOut) SetAudioOut(cmbAudioOut.SelectedIndex); };
+            ao.Controls.Add(aoLbl, 0, 0);
+            ao.Controls.Add(cmbAudioOut, 1, 0);
+            g.Controls.Add(ao, 0, 3);
+            // under the subtitle list: add a subtitle file (.srt and others) to the movie
+            btnAddSub = Btn("Add subtitle file", Glyph.Add, BtnKind.Ghost);
+            btnAddSub.Margin = new Padding(S(8), S(6), 0, 0);
+            btnAddSub.Anchor = AnchorStyles.Left;
+            btnAddSub.Enabled = false;
+            btnAddSub.Click += delegate { AddSubtitleFile(); };
+            g.Controls.Add(btnAddSub, 1, 3);
             ShowTracks();
             return card;
         }
@@ -1689,7 +1721,7 @@ namespace EncodeMediaGui
                 string cSpec = "";
                 if (tracks.TryGetValue(src, out ft) && ft.State == 1) { aSpec = AudioSpec(ft); sSpec = SubSpec(ft); cSpec = ConvertSpec(ft); }
                 // path <TAB> audio <TAB> subtitles <TAB> audio to convert <TAB> quality preset
-                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (chkDelete.Checked ? "delete" : "keep") + "\t" + (chkReplace.Checked ? "replace" : "") + "\t" + TitleSpec(src));
+                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (chkDelete.Checked ? "delete" : "keep") + "\t" + (chkReplace.Checked ? "replace" : "") + "\t" + TitleSpec(src) + "\t" + SubFileSpec(ft));
             }
             if (queued.Count == 0)
             {
@@ -1884,7 +1916,7 @@ namespace EncodeMediaGui
                 string aSpec = "", sSpec = "", cSpec = "";
                 if (ft != null && ft.State == 1) { aSpec = AudioSpec(ft); sSpec = SubSpec(ft); cSpec = ConvertSpec(ft); }
                 queued.Add(src);
-                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (fileDelete.Contains(src) ? "delete" : "keep") + "\t" + (fileReplace.Contains(src) ? "replace" : "") + "\t" + TitleSpec(src));
+                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (fileDelete.Contains(src) ? "delete" : "keep") + "\t" + (fileReplace.Contains(src) ? "replace" : "") + "\t" + TitleSpec(src) + "\t" + SubFileSpec(ft));
             }
             if (queued.Count == 0) return false;
             string outDir = txtOut.Text.Trim().Trim(new char[] { '"' });
@@ -2371,7 +2403,7 @@ namespace EncodeMediaGui
             public string Title = "";
             public bool IsDefault;
             public bool Keep;
-            public bool Convert;
+            public int Out;   // 0 = copy, 1 = E-AC-3, 2 = AAC
         }
 
         private sealed class SubTrack
@@ -2383,6 +2415,7 @@ namespace EncodeMediaGui
             public bool IsDefault;
             public bool IsForced;
             public bool Keep;
+            public string File;   // a subtitle file added to the movie (null = a track of the movie itself)
         }
 
         // The tracks of one file in the list. State: 0 = being read, 1 = ready, 2 = could not be read (all tracks are kept).
@@ -2393,6 +2426,7 @@ namespace EncodeMediaGui
             public ListViewItem Item;
             public List<AudioTrack> Audio = new List<AudioTrack>();
             public List<SubTrack> Subs = new List<SubTrack>();
+            public List<SubTrack> SubFiles = new List<SubTrack>();   // subtitle files added by the user (kept when tracks are read again)
             public List<DiscTitle> Titles = new List<DiscTitle>();   // Blu-ray / DVD only
         }
 
@@ -2419,27 +2453,44 @@ namespace EncodeMediaGui
             return (lang == null || lang.Length == 0) ? "und" : lang.ToLowerInvariant();
         }
 
-        // E-AC-3 is only worth writing when the track is not already E-AC-3 with 6 channels or fewer.
-        private static bool CanConvert(AudioTrack t)
+        // Converting is only worth it when the track is not already in that format with 6 channels or fewer.
+        private static bool CanConvert(AudioTrack t, int mode)
         {
-            return !(string.Equals(t.Codec, "eac3", StringComparison.OrdinalIgnoreCase) && t.Channels <= 6);
+            if (mode <= 0) return false;
+            return !(string.Equals(t.Codec, AudioOutKeys[mode], StringComparison.OrdinalIgnoreCase) && t.Channels <= 6);
         }
+
+        private static bool Converted(AudioTrack t) { return t.Out > 0 && CanConvert(t, t.Out); }
 
         private static string OutputText(AudioTrack t)
         {
-            if (!t.Convert || !CanConvert(t)) return "copy";
-            if (t.Channels > 6) return "E-AC-3 5.1";
-            if (t.Channels == 6) return "E-AC-3 5.1";
-            return "E-AC-3 " + ChannelText(t.Channels);
+            if (!Converted(t)) return "copy";
+            return AudioOutNames[t.Out] + " " + (t.Channels >= 6 ? "5.1" : ChannelText(t.Channels));   // 7.1 is downmixed to 5.1
         }
 
-        // Source numbers of the kept audio tracks that are converted ("" = none).
+        // The Settings default for a new track. E-AC-3 leaves AC-3 alone (it gains nothing); AAC converts everything that isn't AAC.
+        private int DefaultOut(AudioTrack t)
+        {
+            if (defAudioOut == 1 && string.Equals(t.Codec, "ac3", StringComparison.OrdinalIgnoreCase)) return 0;
+            return CanConvert(t, defAudioOut) ? defAudioOut : 0;
+        }
+
+        // The kept audio tracks that are converted, e.g. "1:aac,3:eac3" ("" = none).
         private static string ConvertSpec(FileTracks ft)
         {
             if (ft == null || ft.State != 1) return "";
             List<string> nums = new List<string>();
-            foreach (AudioTrack t in ft.Audio) if (t.Keep && t.Convert && CanConvert(t)) nums.Add(t.Number.ToString());
+            foreach (AudioTrack t in ft.Audio) if (t.Keep && Converted(t)) nums.Add(t.Number + ":" + AudioOutKeys[t.Out]);
             return string.Join(",", nums.ToArray());
+        }
+
+        // The ticked subtitle files: "path*language*forced|..." ("" = none).
+        private static string SubFileSpec(FileTracks ft)
+        {
+            if (ft == null) return "";
+            List<string> list = new List<string>();
+            foreach (SubTrack t in ft.SubFiles) if (t.Keep) list.Add(t.File + "*" + LangOf(t.Language) + "*" + (t.IsForced ? "1" : "0"));
+            return string.Join("|", list.ToArray());
         }
 
         // Spec handed to Encode-Media.ps1. Audio: "" = all, otherwise track numbers.
@@ -2467,7 +2518,7 @@ namespace EncodeMediaGui
         {
             int n = 0;
             if (audio) { foreach (AudioTrack t in ft.Audio) if (t.Keep) n++; }
-            else { foreach (SubTrack t in ft.Subs) if (t.Keep) n++; }
+            else { foreach (SubTrack t in ft.Subs) if (t.Keep) n++; foreach (SubTrack t in ft.SubFiles) if (t.Keep) n++; }
             return n;
         }
 
@@ -2479,10 +2530,12 @@ namespace EncodeMediaGui
             else if (ft.State == 2) { ft.Item.SubItems[ColAudio].Text = "all"; ft.Item.SubItems[ColSubs].Text = "all"; }
             else
             {
-                int conv = 0;
-                foreach (AudioTrack t in ft.Audio) if (t.Keep && t.Convert && CanConvert(t)) conv++;
-                ft.Item.SubItems[ColAudio].Text = CountKept(ft, true) + " of " + ft.Audio.Count + (conv > 0 ? ", " + conv + " E-AC-3" : "");
-                ft.Item.SubItems[ColSubs].Text = ft.Subs.Count == 0 ? "none" : CountKept(ft, false) + " of " + ft.Subs.Count;
+                int nE = 0, nA = 0;
+                foreach (AudioTrack t in ft.Audio) if (t.Keep && Converted(t)) { if (t.Out == 1) nE++; else nA++; }
+                string conv = (nE > 0 ? ", " + nE + " E-AC-3" : "") + (nA > 0 ? ", " + nA + " AAC" : "");
+                ft.Item.SubItems[ColAudio].Text = CountKept(ft, true) + " of " + ft.Audio.Count + conv;
+                int nSubs = ft.Subs.Count + ft.SubFiles.Count;
+                ft.Item.SubItems[ColSubs].Text = nSubs == 0 ? "none" : CountKept(ft, false) + " of " + nSubs;
             }
         }
 
@@ -2551,13 +2604,25 @@ namespace EncodeMediaGui
                     it.Checked = t.Keep;
                     lvSubs.Items.Add(it);
                 }
+                for (int i = 0; i < ft.SubFiles.Count; i++)
+                {
+                    SubTrack t = ft.SubFiles[i];
+                    ListViewItem it = new ListViewItem("+");   // an added file (the Flags column says "file")
+                    it.SubItems.Add(t.Codec);
+                    it.SubItems.Add(LangOf(t.Language));
+                    it.SubItems.Add(t.IsForced ? "file, forced" : "file");
+                    it.SubItems.Add(Path.GetFileName(t.File));
+                    it.Tag = t;
+                    it.Checked = t.Keep;
+                    lvSubs.Items.Add(it);
+                }
                 if (ft.Audio.Count == 0) lblAudio.Text = "Audio tracks (this file has none)";
-                if (ft.Subs.Count == 0) lblSubs.Text = "Subtitle tracks (this file has none)";
+                if (ft.Subs.Count == 0 && ft.SubFiles.Count == 0) lblSubs.Text = "Subtitle tracks (this file has none)";
             }
             if (ready)
             {
                 if (ft.Audio.Count > 0) lblAudio.Text = "Audio tracks";
-                if (ft.Subs.Count > 0) lblSubs.Text = "Subtitle tracks";
+                if (ft.Subs.Count + ft.SubFiles.Count > 0) lblSubs.Text = "Subtitle tracks";
             }
             else { lblAudio.Text = "Audio tracks"; lblSubs.Text = "Subtitle tracks"; }
             showing = false;
@@ -2575,36 +2640,201 @@ namespace EncodeMediaGui
             UpdateAllButtons();
             lvAudio.Invalidate();
             lvSubs.Invalidate();
-            UpdateConvertButton();
+            UpdateAudioOut();
         }
 
-        private void UpdateConvertButton()
+        // The Copy / E-AC-3 / AAC selector shows the output of the highlighted audio tracks (none lit when they differ).
+        private void UpdateAudioOut()
         {
-            btnConvert.Enabled = tracksEditable && lvAudio.SelectedItems.Count > 0;
+            cmbAudioOut.Enabled = tracksEditable && lvAudio.SelectedItems.Count > 0;
+            btnAddSub.Enabled = tracksEditable;
+            int common = -1;
+            foreach (ListViewItem it in lvAudio.SelectedItems)
+            {
+                AudioTrack t = it.Tag as AudioTrack;
+                if (t == null) continue;
+                int o = Converted(t) ? t.Out : 0;
+                if (common == -1) common = o;
+                else if (common != o) { common = -2; break; }
+            }
+            settingAudioOut = true;
+            cmbAudioOut.SelectedIndex = Math.Max(-1, common);
+            settingAudioOut = false;
         }
 
-        // Switches the highlighted audio tracks between copy and E-AC-3 (max 5.1; stereo stays stereo, 7.1 is downmixed to 5.1).
-        private void ToggleConvert()
+        // Sets the output of the highlighted audio tracks: copy, or E-AC-3 / AAC (at most 5.1: 7.1 is downmixed, stereo stays stereo).
+        private void SetAudioOut(int mode)
         {
             FileTracks ft = SelectedTracks();
-            if (ft == null || lvAudio.SelectedItems.Count == 0) return;
-            bool allOn = true;
-            bool any = false;
+            if (ft == null || mode < 0 || !tracksEditable) return;
+            int same = 0;
             foreach (ListViewItem it in lvAudio.SelectedItems)
             {
                 AudioTrack t = it.Tag as AudioTrack;
-                if (t == null || !CanConvert(t)) continue;
-                any = true;
-                if (!t.Convert) allOn = false;
-            }
-            if (!any) { SetStatus("That track is already E-AC-3 (5.1 or less), so it is copied as it is.", false); return; }
-            foreach (ListViewItem it in lvAudio.SelectedItems)
-            {
-                AudioTrack t = it.Tag as AudioTrack;
-                if (t == null || !CanConvert(t)) continue;
-                t.Convert = !allOn;
+                if (t == null) continue;
+                if (mode > 0 && !CanConvert(t, mode)) { t.Out = 0; same++; }
+                else t.Out = mode;
                 it.SubItems[4].Text = OutputText(t);
             }
+            if (same > 0) SetStatus((same == 1 ? "That track is" : same + " tracks are") + " already " + AudioOutNames[mode] + " (5.1 or less), so copied as " + (same == 1 ? "it is." : "they are."), false);
+            RefreshRow(ft);
+            UpdateAudioOut();
+        }
+
+        // ---- subtitle files added to a movie
+        private static readonly string[] SubFileTypes = { ".srt", ".ass", ".ssa", ".sup" };
+        // ISO 639-2/B codes (used in file names) that differ from the 639-2/T codes Windows knows
+        private static readonly string[,] BibCodes = { { "ger", "de" }, { "fre", "fr" }, { "chi", "zh" }, { "dut", "nl" }, { "cze", "cs" }, { "gre", "el" },
+            { "per", "fa" }, { "rum", "ro" }, { "slo", "sk" }, { "alb", "sq" }, { "arm", "hy" }, { "baq", "eu" }, { "bur", "my" }, { "geo", "ka" },
+            { "ice", "is" }, { "mac", "mk" }, { "may", "ms" }, { "wel", "cy" }, { "tib", "bo" }, { "mao", "mi" } };
+
+        // A language code or name ("en", "eng", "ger", "English", "Deutsch") as a code MKVToolNix accepts; null if unknown.
+        private static string NormalizeLang(string s)
+        {
+            if (s == null) return null;
+            s = s.Trim();
+            if (s.Length == 0) return null;
+            if (s.Equals("und", StringComparison.OrdinalIgnoreCase)) return "und";
+            int dash = s.IndexOfAny(new char[] { '-', '_' });
+            if (dash == 2 || dash == 3) s = s.Substring(0, dash);   // pt-BR, zh_TW: the language part
+            for (int i = 0; i < BibCodes.GetLength(0); i++) if (s.Equals(BibCodes[i, 0], StringComparison.OrdinalIgnoreCase)) return BibCodes[i, 1];
+            foreach (System.Globalization.CultureInfo c in System.Globalization.CultureInfo.GetCultures(System.Globalization.CultureTypes.NeutralCultures))
+            {
+                if (c.TwoLetterISOLanguageName.Length != 2 || c.Name.Length == 0) continue;
+                if (s.Equals(c.TwoLetterISOLanguageName, StringComparison.OrdinalIgnoreCase) || s.Equals(c.ThreeLetterISOLanguageName, StringComparison.OrdinalIgnoreCase) ||
+                    s.Equals(c.EnglishName, StringComparison.OrdinalIgnoreCase) || s.Equals(c.NativeName, StringComparison.OrdinalIgnoreCase))
+                    return c.TwoLetterISOLanguageName;
+            }
+            return null;
+        }
+
+        // Language and "forced" from a name such as "Film (2012).en.forced.srt" (the parts after the first dot).
+        private static void GuessSubInfo(string file, out string lang, out bool forced)
+        {
+            lang = ""; forced = false;
+            string[] parts = Path.GetFileNameWithoutExtension(file).Split('.');
+            for (int i = parts.Length - 1; i >= 1; i--)
+            {
+                string p = parts[i].Trim();
+                if (p.Equals("forced", StringComparison.OrdinalIgnoreCase)) { forced = true; continue; }
+                if (lang.Length == 0) { string l = NormalizeLang(p); if (l != null && l != "und") lang = l; }
+            }
+        }
+
+        private void AddSubtitleFile()
+        {
+            FileTracks ft = SelectedTracks();
+            if (ft == null || !tracksEditable) return;
+            string movie = (string)lv.SelectedItems[0].Tag;
+            string file;
+            using (OpenFileDialog od = new OpenFileDialog())
+            {
+                od.Title = "Add a subtitle file to " + Path.GetFileNameWithoutExtension(lv.SelectedItems[0].Text);
+                od.Filter = "Subtitle files (*.srt;*.ass;*.ssa;*.sup)|*.srt;*.ass;*.ssa;*.sup|All files (*.*)|*.*";
+                try { od.InitialDirectory = Directory.Exists(movie) ? movie : Path.GetDirectoryName(movie); } catch { }
+                if (od.ShowDialog(this) != DialogResult.OK) return;
+                file = od.FileName;
+            }
+            string ext = Path.GetExtension(file).ToLowerInvariant();
+            if (Array.IndexOf(SubFileTypes, ext) < 0)
+            {
+                MessageBox.Show(this, "Choose a subtitle file: .srt, .ass, .ssa or .sup.", "Add subtitle file", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            foreach (SubTrack x in ft.SubFiles)
+                if (string.Equals(x.File, file, StringComparison.OrdinalIgnoreCase)) { SetStatus("That subtitle file is already added.", false); return; }
+            string lang; bool forced;
+            GuessSubInfo(file, out lang, out forced);
+            if (!AskSubInfo(Path.GetFileName(file), ref lang, ref forced)) return;
+            SubTrack t = new SubTrack();
+            t.File = file;
+            t.Codec = ext == ".sup" ? "pgs" : ext.TrimStart('.');
+            t.Language = lang;
+            t.IsForced = forced;
+            t.Keep = true;
+            ft.SubFiles.Add(t);
+            ShowTracks();
+            RefreshRow(ft);
+            SetStatus("Subtitle file added: " + Path.GetFileName(file) + ". Untick it or press Delete to leave it out.", false);
+        }
+
+        // Asks for the language and the forced flag of a subtitle file.
+        private bool AskSubInfo(string name, ref string lang, ref bool forced)
+        {
+            Form dlg = ThemedDialog("Add subtitle file");
+            TableLayoutPanel g = Grid(1, 0);
+            g.Dock = DockStyle.Fill;
+            dlg.Controls.Add(g);
+            Label intro = new Label();
+            intro.Text = name;
+            intro.AutoSize = true;
+            intro.MaximumSize = new Size(S(380), 0);
+            intro.Margin = new Padding(0, 0, 0, S(4));
+            g.Controls.Add(intro);
+            g.Controls.Add(SectionLabel("Language"));
+            FieldBox fb = new FieldBox();
+            fb.Dock = DockStyle.Fill;
+            fb.Height = S(38);
+            fb.Margin = new Padding(0);
+            fb.Padding = new Padding(S(10), S(4), S(10), S(4));
+            TextBox tl = new TextBox();
+            tl.BorderStyle = BorderStyle.None;
+            tl.Dock = DockStyle.Fill;
+            tl.Text = lang;
+            fb.Controls.Add(tl);
+            g.Controls.Add(fb);
+            Label hint = new Label();
+            hint.Text = "A code or name, such as en, eng or English. Leave empty if unknown.";
+            hint.Tag = "faint";
+            hint.AutoSize = true;
+            hint.MaximumSize = new Size(S(380), 0);
+            hint.Margin = new Padding(0, S(4), 0, S(8));
+            g.Controls.Add(hint);
+            ToggleSwitch tf = Toggle("Forced (shown only for foreign-language parts)");
+            tf.Checked = forced;
+            g.Controls.Add(tf);
+            FlatBtn ok = Btn("Add", null, BtnKind.Primary);
+            FlatBtn cancel = Btn("Cancel", null, BtnKind.Secondary);
+            string picked = lang;
+            ok.Click += delegate
+            {
+                string l = NormalizeLang(tl.Text);
+                if (tl.Text.Trim().Length > 0 && l == null)
+                {
+                    MessageBox.Show(dlg, "\"" + tl.Text.Trim() + "\" isn't a language code or name I know. Try a code such as en, fr or deu, or leave it empty.", "Add subtitle file", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    tl.Focus();
+                    return;
+                }
+                picked = l ?? "";
+                dlg.DialogResult = DialogResult.OK;
+            };
+            cancel.Click += delegate { dlg.DialogResult = DialogResult.Cancel; };
+            g.Controls.Add(DialogButtons(ok, cancel));
+            dlg.CancelButton = cancel;
+            dlg.ClientSize = new Size(S(420), g.GetPreferredSize(new Size(S(388), 0)).Height + dlg.Padding.Vertical + S(8));
+            StyleTree(dlg, T.Back);
+            using (dlg)
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return false;
+            }
+            lang = picked;
+            forced = tf.Checked;
+            return true;
+        }
+
+        // Delete key in the subtitle list: removes the highlighted subtitle files (tracks of the movie itself stay).
+        private void RemoveSubFiles()
+        {
+            FileTracks ft = SelectedTracks();
+            if (ft == null || !tracksEditable) return;
+            bool any = false;
+            foreach (ListViewItem it in lvSubs.SelectedItems)
+            {
+                SubTrack t = it.Tag as SubTrack;
+                if (t != null && t.File != null) { ft.SubFiles.Remove(t); any = true; }
+            }
+            if (!any) return;
+            ShowTracks();
             RefreshRow(ft);
         }
 
@@ -2829,7 +3059,7 @@ namespace EncodeMediaGui
                 ft.Audio = audio;
                 ft.Subs = subs;
                 // Settings: tick every audio / subtitle track of new movies (nothing is ticked otherwise)
-                foreach (AudioTrack a in audio) a.Keep = defTickAudio;
+                foreach (AudioTrack a in audio) { a.Keep = defTickAudio; a.Out = DefaultOut(a); }
                 foreach (SubTrack s in subs) s.Keep = defTickSubs;
             }
             RefreshRow(ft);
@@ -3188,6 +3418,22 @@ namespace EncodeMediaGui
             c1.Controls.Add(tAudio);
             c1.Controls.Add(tSubs);
 
+            c1.Controls.Add(SectionLabel("Audio of new movies"));
+            ChoiceList aud = new ChoiceList();
+            aud.Segmented = true;
+            aud.SetItems(new string[] { "Copy", "E-AC-3", "AAC" }, null);
+            aud.SelectedIndex = defAudioOut;
+            aud.Dock = DockStyle.Fill;
+            aud.Margin = new Padding(0);
+            c1.Controls.Add(aud);
+            Label audHint = new Label();
+            audHint.Text = "Copy keeps every track as it is. E-AC-3 converts tracks that aren't E-AC-3 or AC-3; AAC converts tracks that aren't AAC. At most 5.1. Each track can still be changed.";
+            audHint.Tag = "faint";
+            audHint.AutoSize = true;
+            audHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
+            audHint.Margin = new Padding(0, S(4), 0, 0);
+            c1.Controls.Add(audHint);
+
             c1.Controls.Add(SectionLabel("Quality"));
             ChoiceList q = new ChoiceList();
             q.SetItems(new string[] { "Low", "Medium", "High", "Very high", "Average bitrate" },
@@ -3226,16 +3472,16 @@ namespace EncodeMediaGui
             q.SelectedIndexChanged += delegate { kb.Visible = q.SelectedIndex == AvgBitrate; };
             c1.Controls.Add(kb);
 
-            c1.Controls.Add(SectionLabel("Resolution"));
+            c2.Controls.Add(SectionLabel("Resolution", true));
             ChoiceList r = new ChoiceList();
             r.Segmented = true;
             r.SetItems(new string[] { "1080p", "720p" }, null);
             r.SelectedIndex = defRes;
             r.Dock = DockStyle.Fill;
             r.Margin = new Padding(0);
-            c1.Controls.Add(r);
+            c2.Controls.Add(r);
 
-            c2.Controls.Add(SectionLabel("Encoder", true));
+            c2.Controls.Add(SectionLabel("Encoder"));
             ChoiceList enc = new ChoiceList();
             enc.Segmented = true;
             enc.SetItems(EncoderNames, null);
@@ -3389,6 +3635,7 @@ namespace EncodeMediaGui
                 if (int.TryParse(tk.Text.Trim(), out k) && k >= 500 && k <= 80000) defKbps = k;
                 defRes = Math.Max(0, r.SelectedIndex);
                 defEncoder = Math.Max(0, enc.SelectedIndex);
+                defAudioOut = Math.Max(0, aud.SelectedIndex);
                 defKeepTags = kTags.Checked;
                 defKeepChapters = kChapters.Checked;
                 defKeepCover = kCover.Checked;
@@ -3535,6 +3782,7 @@ namespace EncodeMediaGui
                     else if (key == "AlwaysShowLog") defAlwaysLog = val == "1";
                     else if (key == "DefReplace") defReplace = val == "1";
                     else if (key == "DefEncoder") { int idx = Array.IndexOf(EncoderKeys, val); if (idx >= 0) defEncoder = idx; }
+                    else if (key == "DefAudio") { int idx = Array.IndexOf(AudioOutKeys, val); if (idx >= 0) defAudioOut = idx; }
                     else if (key == "RecycleSource") defRecycle = val != "0";
                     else if (key == "CheckUpdates") defUpdateCheck = val == "1";
                 }
@@ -3587,6 +3835,7 @@ namespace EncodeMediaGui
                     "AlwaysShowLog=" + (defAlwaysLog ? "1" : "0"),
                     "DefReplace=" + (defReplace ? "1" : "0"),
                     "DefEncoder=" + EncoderKeys[defEncoder],
+                    "DefAudio=" + AudioOutKeys[defAudioOut],
                     "RecycleSource=" + (defRecycle ? "1" : "0"),
                     "CheckUpdates=" + (defUpdateCheck ? "1" : "0")
                 };

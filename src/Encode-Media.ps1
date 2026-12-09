@@ -74,8 +74,8 @@
 
 .PARAMETER AudioMode
     Copy (default): audio tracks are passed through untouched. Eac3: every kept track is converted to E-AC-3
-    (Dolby Digital Plus), at most 5.1 (7.1 is downmixed, stereo stays stereo). Tracks that are already E-AC-3 with
-    6 channels or fewer are copied, not re-encoded.
+    (Dolby Digital Plus), Aac: to AAC; at most 5.1 (7.1 is downmixed, stereo stays stereo). Tracks that are already
+    in the target format with 6 channels or fewer are copied, not re-encoded.
 
 .PARAMETER AudioTracks
     Which audio tracks to keep, for every file. Comma separated: track numbers (1 = first audio track) and/or
@@ -86,7 +86,7 @@
     With -InputFile: print the audio (TRACK|...) and subtitle (SUB|...) tracks of that file (used by EncodeMedia.exe) and exit.
 
 .NOTES
-    A FileList line may be:  path<TAB>audio tracks<TAB>subtitle tracks<TAB>audio tracks to convert to E-AC-3 (source track numbers)<TAB>quality preset<TAB>resolution (1080p or 720p)<TAB>delete or keep (the source after a verified encode; overrides -KeepSource)<TAB>replace (put the result where the source is, see -ReplaceSource)<TAB>disc title number (0 or empty = the main title)
+    A FileList line may be:  path<TAB>audio tracks<TAB>subtitle tracks<TAB>audio tracks to convert (source track numbers, each optionally with :eac3 or :aac, default eac3; e.g. 1:aac,3)<TAB>quality preset<TAB>resolution (1080p or 720p)<TAB>delete or keep (the source after a verified encode; overrides -KeepSource)<TAB>replace (put the result where the source is, see -ReplaceSource)<TAB>disc title number (0 or empty = the main title)<TAB>subtitle files to add (path*language*forced, several separated by |; e.g. D:\Film.en.srt*en*0)
     Inputs may also be Blu-ray / DVD folders (holding BDMV or VIDEO_TS) and .iso images: the main title is copied losslessly to an MKV
     in the temp folder and then encoded. Copy-protected (encrypted) discs can't be read.
     Subtitle tracks: empty = keep all, numbers (1 = first subtitle track) and/or language codes, or "none" = keep no subtitles.
@@ -117,7 +117,7 @@ param(
     [switch]$KeepChapters,
     [switch]$KeepCover,
     [switch]$KeepTrackNames,
-    [ValidateSet('Copy', 'Eac3')][string]$AudioMode = 'Copy',
+    [ValidateSet('Copy', 'Eac3', 'Aac')][string]$AudioMode = 'Copy',
     [string]$AudioTracks = '',
     [switch]$ListAudio,
     [switch]$PauseAtEnd,
@@ -508,7 +508,8 @@ function Get-FilterPlan {
 #  Audio: which tracks to keep, and copy or E-AC-3
 # ---------------------------------------------------------------------
 $script:FileAudio = @{}        # full path (lower case) -> audio track choice from the file list
-$script:FileConv  = @{}        # full path (lower case) -> audio track numbers to convert to E-AC-3
+$script:FileConv  = @{}        # full path (lower case) -> audio track numbers to convert ("2,3:aac": 2 to E-AC-3, 3 to AAC)
+$script:FileExtSubs = @{}      # full path (lower case) -> subtitle files to add ("path*lang*forced|...")
 $script:FileSubs  = @{}        # full path (lower case) -> subtitle track choice from the file list
 $script:SubPlan   = $null
 $script:AudioPlan = $null
@@ -625,24 +626,92 @@ function Get-SubPlan {
 function Get-AudioPlan {
     param([string]$Path, [string]$Spec, [string]$ConvSpec = '')
     $all = @(Get-AudioStreams $Path)
-    $convSet = @($ConvSpec -split '[,;\s]+' | Where-Object { $_ })
+    # "2,3:aac" -> track 2 to E-AC-3 (a bare number means E-AC-3), track 3 to AAC
+    $conv = @{}
+    foreach ($tok in @($ConvSpec -split '[,;\s]+' | Where-Object { $_ })) {
+        if ($tok -match '^(\d+)(?::(eac3|aac))?$') { $conv[$Matches[1]] = $(if ($Matches[2]) { $Matches[2].ToLowerInvariant() } else { 'eac3' }) }
+    }
     $sel = @(Select-AudioStreams $all $Spec)
     $items = @()
     foreach ($st in $sel) {
-        $wanted = ($AudioMode -eq 'Eac3') -or ($convSet -contains [string]$st.Track)
-        $transcode = $wanted -and -not ($st.Codec -eq 'eac3' -and $st.Channels -le 6)
-        $kbps = 448
-        if ($st.Channels -ge 6) { $kbps = 640 } elseif ($st.Channels -ge 3) { $kbps = 448 } elseif ($st.Channels -eq 2) { $kbps = 224 } elseif ($st.Channels -eq 1) { $kbps = 128 }
-        $items += [pscustomobject]@{ Stream = $st; Transcode = [bool]$transcode; Kbps = $kbps }
+        $target = ''
+        if ($conv.ContainsKey([string]$st.Track)) { $target = $conv[[string]$st.Track] }
+        elseif ($AudioMode -eq 'Eac3') { $target = 'eac3' }
+        elseif ($AudioMode -eq 'Aac') { $target = 'aac' }
+        # already in the target format with 5.1 or fewer channels: copied, not re-encoded
+        $transcode = $target -and -not ($st.Codec -eq $target -and $st.Channels -le 6)
+        if (-not $transcode) { $target = '' }
+        $kbps = 0
+        if ($target -eq 'eac3') {
+            if ($st.Channels -ge 6) { $kbps = 640 } elseif ($st.Channels -ge 3) { $kbps = 448 } elseif ($st.Channels -eq 2) { $kbps = 224 } else { $kbps = 128 }
+        }
+        elseif ($target -eq 'aac') {
+            if ($st.Channels -ge 6) { $kbps = 384 } elseif ($st.Channels -ge 3) { $kbps = 320 } elseif ($st.Channels -eq 2) { $kbps = 192 } else { $kbps = 96 }
+        }
+        $items += [pscustomobject]@{ Stream = $st; Transcode = [bool]$transcode; Target = $target; Kbps = $kbps }
     }
     $nTrans = @($items | Where-Object { $_.Transcode }).Count
+    $nE = @($items | Where-Object { $_.Target -eq 'eac3' }).Count; $nA = @($items | Where-Object { $_.Target -eq 'aac' }).Count
+    $convText = @(); if ($nE) { $convText += "$nE to E-AC-3" }; if ($nA) { $convText += "$nA to AAC" }
+    if (-not $convText) { $convText = @('0 converted') }
     return [pscustomobject]@{
         All          = $all
         Items        = $items
         Subset       = ($all.Count -gt 0 -and $items.Count -lt $all.Count)
         AnyTranscode = ($nTrans -gt 0)
-        Summary      = ('{0} of {1} audio track(s) kept, {2} converted to E-AC-3, {3} copied' -f $items.Count, $all.Count, $nTrans, ($items.Count - $nTrans))
+        Summary      = ('{0} of {1} audio track(s) kept, {2}, {3} copied' -f $items.Count, $all.Count, ($convText -join ', '), ($items.Count - $nTrans))
     }
+}
+
+# Subtitle files to add, from "path*lang*forced|path*lang*forced". Missing files are skipped with a note.
+function Get-ExternalSubs {
+    param([string]$Spec)
+    $list = @()
+    foreach ($e in @($Spec -split '\|' | Where-Object { $_.Trim() })) {
+        $f = $e.Split('*')
+        $p = $f[0].Trim().Trim('"')
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Write-Info "Subtitle file not found, skipped: $p"; continue }
+        $lang = $(if ($f.Count -gt 1 -and $f[1].Trim()) { $f[1].Trim() } else { 'und' })
+        $forced = ($f.Count -gt 2 -and $f[2].Trim() -eq '1')
+        $list += [pscustomobject]@{ Path = $p; Lang = $lang; Forced = $forced }
+    }
+    return $list
+}
+
+# True when the bytes are valid UTF-8 (or start with a UTF-8 / UTF-16 byte-order mark).
+function Test-Utf8File {
+    param([string]$Path)
+    $b = [System.IO.File]::ReadAllBytes($Path)
+    if ($b.Length -ge 2 -and (($b[0] -eq 0xFF -and $b[1] -eq 0xFE) -or ($b[0] -eq 0xFE -and $b[1] -eq 0xFF))) { return $true }
+    try { [void](New-Object System.Text.UTF8Encoding($false, $true)).GetString($b); return $true } catch { return $false }
+}
+
+# Muxes the subtitle files into the finished file (mkvmerge), after the subtitle tracks it already has.
+function Add-ExternalSubs {
+    param([string]$PartFile, $Subs)
+    $tmp = "$PartFile.subs"
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    $mk = @('-q', '-o', $tmp)   # quiet: only warnings and errors
+    if ($script:StripTags) { $mk += '--disable-track-statistics-tags' }
+    $mk += $PartFile
+    foreach ($es in $Subs) {
+        $mk += @('--language', "0:$($es.Lang)", '--default-track-flag', '0:no')
+        if ($es.Forced) { $mk += @('--forced-display-flag', '0:yes') }
+        if (-not $script:RemoveTrackNames) { $mk += @('--track-name', "0:$([System.IO.Path]::GetFileNameWithoutExtension($es.Path))") }
+        $ext = [System.IO.Path]::GetExtension($es.Path).ToLowerInvariant()
+        if ($ext -in @('.srt', '.ass', '.ssa') -and -not (Test-Utf8File $es.Path)) {
+            # not UTF-8: read it in the PC's own code page (what Notepad and most players assume)
+            $cp = [System.Text.Encoding]::Default.WebName
+            Write-Info "Subtitle file is not UTF-8, reading it as $cp`: $([System.IO.Path]::GetFileName($es.Path))"
+            $mk += @('--sub-charset', "0:$cp")
+        }
+        $mk += $es.Path
+    }
+    $rc = Invoke-Native $Mkvmerge $mk
+    Write-Log "mkvmerge (subtitle files) exit code: $rc"
+    if ($rc -ge 2 -or -not (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; return $false }
+    Move-Item -LiteralPath $tmp -Destination $PartFile -Force
+    return $true
 }
 
 # ffmpeg -map and codec arguments for the planned audio tracks. Without a usable plan: keep everything, copied.
@@ -657,7 +726,7 @@ function Get-AudioFfArgs {
     foreach ($it in $AudioPlan.Items) {
         $map += @('-map', "0:a:$($it.Stream.Ord)")
         if ($it.Transcode) {
-            $codec += @("-c:a:$j", 'eac3', "-b:a:$j", "$($it.Kbps)k")
+            $codec += @("-c:a:$j", $it.Target, "-b:a:$j", "$($it.Kbps)k")
             if ($it.Stream.Channels -gt 6) { $codec += @("-ac:a:$j", '6') }
         }
         else { $codec += @("-c:a:$j", 'copy') }
@@ -1563,7 +1632,7 @@ function Invoke-DvPipeline {
         # audio goes through ffmpeg into its own file first, then mkvmerge takes audio from there and everything else from the source
         $audioFile = Join-Path $JobDir 'audio.mka'
         Remove-Item -LiteralPath $audioFile -Force -ErrorAction SilentlyContinue
-        Set-Step '7/7 Convert audio to E-AC-3'
+        Set-Step '7/7 Convert audio'
         Write-Info "Audio: $($ap.Summary)"
         $aud = Get-AudioFfArgs $ap
         Start-FfReport
@@ -1826,7 +1895,7 @@ function Invoke-EncodeFile {
     $Ctx.Audio = $script:AudioPlan.Summary
     foreach ($it in $script:AudioPlan.Items) {
         $st = $it.Stream
-        $how = 'copy'; if ($it.Transcode) { $how = "-> E-AC-3 $($it.Kbps)k" }
+        $how = 'copy'; if ($it.Transcode) { $how = "-> $(if ($it.Target -eq 'aac') { 'AAC' } else { 'E-AC-3' }) $($it.Kbps)k" }
         Write-Info ("Audio track {0}: {1}, {2} ch, {3}, {4}" -f $st.Track, $st.Codec, $st.Channels, $(if ($st.Lang) { $st.Lang } else { 'und' }), $how)
     }
     if ($script:AudioPlan.All.Count -gt 0) { Write-Info "Audio: $($script:AudioPlan.Summary)" }
@@ -1840,6 +1909,10 @@ function Invoke-EncodeFile {
         Write-Info ("Subtitle track {0}: {1}, {2}{3}{4}" -f $sb.Track, $sb.Codec, $(if ($sb.Lang) { $sb.Lang } else { 'und' }), $(if ($sb.Forced) { ', forced' } else { '' }), $(if ($sb.Title) { ", $($sb.Title)" } else { '' }))
     }
     if ($script:SubPlan.All.Count -gt 0) { Write-Info "Subtitles: $($script:SubPlan.Summary)" }
+    $extSubs = @()
+    if ($script:FileExtSubs.ContainsKey($key)) { $extSubs = @(Get-ExternalSubs $script:FileExtSubs[$key]) }
+    foreach ($es in $extSubs) { Write-Info ("Subtitle file to add: {0}, {1}{2}" -f $es.Path, $es.Lang, $(if ($es.Forced) { ', forced' } else { '' })) }
+    if ($extSubs.Count -gt 0) { $Ctx.Subtitles = "$($Ctx.Subtitles), $($extSubs.Count) file(s) added" }
 
     $plan = Get-FilterPlan $info
     if ($plan.ScaledTo) { Write-Info "Downscaling to $($plan.ScaledTo)"; $Ctx.OutputRes = $plan.ScaledTo }
@@ -1881,6 +1954,15 @@ function Invoke-EncodeFile {
     }
     $ok = (@($ok) | Select-Object -Last 1) -eq $true
     if (-not $ok) { return $false }
+
+    # ----- finish: add the chosen subtitle files (.srt and others) as extra subtitle tracks -----
+    if ($extSubs.Count -gt 0) {
+        Set-Step 'Adding subtitle files'
+        if (-not (Add-ExternalSubs -PartFile $partFile -Subs $extSubs)) {
+            Write-Info 'Adding the subtitle file(s) failed. Check that each file is a valid subtitle file.'
+            return $false
+        }
+    }
 
     # ----- finish: HDR10 metadata (profile 5 Dolby Vision has no HDR10 base layer, so it is left alone) -----
     if ($info.IsHdr -and $info.DvProfile -ne '5' -and (Test-Path -LiteralPath $Mkvpropedit)) {
@@ -2340,6 +2422,9 @@ function Get-SelectedFiles {
             if ($parts.Count -gt 8 -and $parts[8].Trim() -match '^\d+$') {
                 try { $script:FileTitle[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = [int]$parts[8].Trim() } catch { }
             }
+            if ($parts.Count -gt 9 -and $parts[9].Trim()) {
+                try { $script:FileExtSubs[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = $parts[9].Trim() } catch { }
+            }
         }
     }
     $seen = @{}
@@ -2404,6 +2489,7 @@ function Invoke-Main {
     if ($script:FilesMode) { Write-Host "Output: $OutputDir   Work: $WorkDir" }
     else                   { Write-Host "Input: $InputDir   Output: $OutputDir   Work: $WorkDir" }
     if ($AudioMode -eq 'Eac3') { Write-Host 'Audio: tracks are converted to E-AC-3 (max 5.1) unless already E-AC-3.' }
+    if ($AudioMode -eq 'Aac')  { Write-Host 'Audio: tracks are converted to AAC (max 5.1) unless already AAC.' }
     else                       { Write-Host 'Audio: passthrough (no conversion).' }
     if ($AudioTracks)          { Write-Host "Audio tracks kept: $AudioTracks" }
     if ($DeleteSourceWhenDone -and $RecycleSource) { Write-Host 'Source files will go to the Recycle Bin after each verified encode.' -ForegroundColor Yellow }
