@@ -38,7 +38,18 @@ Build.bat exe      app only (run dist\EncodeMedia.exe straight from the repo)
 The installer needs Inno Setup 6.3+ (`winget install -e --id JRSoftware.InnoSetup`).
 For a new release, bump `AssemblyFileVersion` / `AssemblyVersion` at the top of `src\EncodeMedia.cs`; the installer takes its version from the exe and upgrades older installs in place (downgrades are refused).
 
-GitHub Actions (`.github/workflows/build.yml`) runs the same build on a clean Windows machine for every push to `main` and every pull request. It downloads the tools from their releases (checked against pinned SHA-256 hashes) and keeps the installer as an artifact of the run. Pushing a tag such as `v2.5.0` also attaches the installer to a draft release for that tag. To update a bundled tool, change its URL and hash in the workflow. The workflow marks where a code-signing step goes.
+GitHub Actions (`.github/workflows/build.yml`) runs the same build on a clean Windows machine for every push to `main` and every pull request. It downloads the tools from their releases (checked against pinned SHA-256 hashes) and keeps the installer as an artifact of the run. Pushing a tag such as `v2.5.0` also attaches the installer to a draft release for that tag. To update a bundled tool, change its URL and hash in the workflow.
+
+### Code signing (SignPath)
+
+Releases are signed through [SignPath Foundation](https://signpath.org) (see the code signing policy in the README). On a `v*` tag the workflow builds the app (`Build.bat exe`), signs `EncodeMedia.exe`, builds the installer from the signed exe (`Build.bat installer`), then signs the installer. Each signing request waits for an approver in SignPath. Pushes to `main` are never signed.
+
+Setup, once the project is accepted:
+1. In SignPath, add GitHub.com as a trusted build system for the project and install the SignPath GitHub App on this repository.
+2. Create two artifact configurations with the slugs `app` and `installer`, from `.signpath/artifact-configurations/app.xml` and `installer.xml`.
+3. In the repository settings (Secrets and variables > Actions), add the secret `SIGNPATH_API_TOKEN` and the variable `SIGNPATH_ORGANIZATION_ID`. If the project or signing policy slug isn't `cVa-Encoder-for-Plex` / `release-signing`, also add `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG`.
+
+Release steps: bump the version in `src\EncodeMedia.cs`, push, tag `vX.Y.Z` and push the tag, approve the two signing requests in SignPath, then add notes to the draft release and publish it.
 
 ## How it works
 

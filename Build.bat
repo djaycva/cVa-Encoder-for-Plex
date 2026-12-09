@@ -19,6 +19,14 @@ if not exist "installer\EncodeMedia.ico" (
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "installer\Make-Icon.ps1" || goto :fail
 )
 
+if defined ONLYSETUP (
+    if not exist "dist\EncodeMedia.exe" (
+        echo dist\EncodeMedia.exe is missing - run Build.bat exe first.
+        goto :fail
+    )
+    goto :setup
+)
+
 set "CSC=%windir%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%windir%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 if not exist "dist" mkdir "dist"

@@ -27,7 +27,7 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 ## Download and install
 
 1. Open the [latest release](https://github.com/djaycva/cVa-Encoder-for-Plex/releases/latest) and download **`cVa-Encoder-for-Plex-Setup-<version>.exe`** under *Assets*.
-2. Run the downloaded file. The installer isn't code-signed, so Windows may show **"Windows protected your PC"**. Click **More info**, then **Run anyway**.
+2. Run the downloaded file. The installer isn't code-signed, so Windows may show **"Windows protected your PC"**. Click **More info**, then **Run anyway**. (Signing is on the way: see the [code signing policy](#code-signing-policy).)
 3. Follow the installer. If MKVToolNix isn't found, it asks to install it:
    - **Yes** installs it with winget (needs internet).
    - **No** skips it; you'll need to install it yourself before encoding.
@@ -99,6 +99,20 @@ Found a bug or have an idea? [Open an issue](https://github.com/djaycva/cVa-Enco
 ## Support the project
 
 The app is free. If it saves you time or disk space, you can support it with the **Sponsor** button at the top of this page ([GitHub Sponsors](https://github.com/sponsors/djaycva)). It's entirely optional.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Signed files are built by [GitHub Actions](.github/workflows/build.yml) from the source in this repository. Each release is signed only after a maintainer approves it. Only the app (`EncodeMedia.exe`) and the installer are signed with this certificate. The bundled FFmpeg, dovi_tool and hdr10plus_tool programs are included as published by their authors.
+
+Team roles:
+- Committers and reviewers: [djaycva](https://github.com/djaycva)
+- Approvers: [djaycva](https://github.com/djaycva)
+
+Changes from anyone else (pull requests) are reviewed by a committer before they are merged.
+
+**Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network use is the installer's optional MKVToolNix install with winget, which it asks about first.
 
 ## For developers
 
