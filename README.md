@@ -45,6 +45,8 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 5. **Pick a resolution:** 1080p or 720p. Larger pictures are scaled down; smaller ones are never scaled up.
 6. Click **Start**. Each movie shows its progress, speed and time left. You can cancel at any time.
 
+**Adding movies while encoding:** you can keep adding movies (Add files, Add folder, or drag and drop) while a run is going. New movies show **Waiting · next run**: tick their tracks and pick their quality, and they start by themselves when the current run ends. They use the same output folder and options; one summary appears at the end. A waiting movie with no audio track ticked is not started. Movies already in the running encode can't be changed or removed until it ends (Cancel stops it).
+
 ![Encoding in progress](docs/screenshot-encoding.png)
 
 Encoded movies appear in the output folder only when they are complete. While a movie is being worked on, its files are kept in an `EncodeMedia-Temp` folder there, which Plex ignores.

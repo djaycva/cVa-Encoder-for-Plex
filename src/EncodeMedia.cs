@@ -23,8 +23,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("cVa Encoder for Plex")]
 [assembly: AssemblyCompany("cVa Encoder for Plex")]
 [assembly: AssemblyCopyright("Copyright (c) 2026")]
-[assembly: AssemblyVersion("2.3.0.0")]
-[assembly: AssemblyFileVersion("2.3.0.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyFileVersion("2.4.0.0")]
 
 namespace EncodeMediaGui
 {
@@ -116,6 +116,8 @@ namespace EncodeMediaGui
         private string currentPath, currentJobDir, lastError;
         private int runTotal, cntOk, cntSkip, cntFail;
         private const int StQueued = 1, StRunning = 2, StDone = 3, StFailed = 4, StSkipped = 5, StCancelled = 6;
+        private const int StWaiting = 7;     // added during a run; encoded in a follow-up run that starts by itself
+        private readonly HashSet<string> runFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // files handed to the running script
         private readonly Dictionary<string, int> fileState = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         public MainForm(string[] startFiles)
@@ -350,7 +352,7 @@ namespace EncodeMediaGui
             lv.DragDrop += OnDragDrop;
             lv.KeyDown += delegate(object s, KeyEventArgs e)
             {
-                if (e.KeyCode == Keys.Delete && !IsRunning()) RemoveSelected();
+                if (e.KeyCode == Keys.Delete) RemoveSelected();   // files in the running encode are kept
             };
             lv.Resize += delegate { FitFolderColumn(); PlaceEmptyLabel(); };
             g.Controls.Add(lv, 0, 1);
@@ -363,7 +365,7 @@ namespace EncodeMediaGui
             lblEmpty.AllowDrop = true;
             lblEmpty.DragEnter += OnDragEnter;
             lblEmpty.DragDrop += OnDragDrop;
-            lblEmpty.Click += delegate { if (!IsRunning()) AddFilesDialog(); };
+            lblEmpty.Click += delegate { AddFilesDialog(); };
             lblEmpty.Cursor = Cursors.Hand;
             lv.Controls.Add(lblEmpty);
             return card;
@@ -908,6 +910,11 @@ namespace EncodeMediaGui
             if (firstNewItem == null) firstNewItem = item;
             if (File.Exists(ScriptPath())) QueueProbe(full);
             else { ft.State = 2; ft.Error = ScriptName + " not found"; RefreshRow(ft); }
+            if (IsRunning())
+            {
+                SetRowStatus(full, StWaiting, "Waiting · next run");
+                SetStatus("Added during the run: tick the tracks of the new file(s); they start by themselves when the current run ends.", false);
+            }
             return true;
         }
 
@@ -941,9 +948,11 @@ namespace EncodeMediaGui
 
         private void RemoveSelected()
         {
+            int locked = 0;
             for (int i = lv.SelectedItems.Count - 1; i >= 0; i--)
             {
                 ListViewItem it = lv.SelectedItems[i];
+                if (IsLocked((string)it.Tag)) { locked++; continue; }   // part of the running encode
                 known.Remove((string)it.Tag);
                 tracks.Remove((string)it.Tag);
                 fileState.Remove((string)it.Tag);
@@ -952,6 +961,7 @@ namespace EncodeMediaGui
                 lv.Items.Remove(it);
             }
             UpdateTotals();
+            if (locked > 0) SetStatus(locked + " file(s) are part of the running encode and stay in the list (Cancel stops it).", false);
         }
 
         private void ClearList()
@@ -981,13 +991,13 @@ namespace EncodeMediaGui
 
         private void OnDragEnter(object sender, DragEventArgs e)
         {
-            if (!IsRunning() && e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
+            // also allowed during a run: new files wait and start in a follow-up run
+            if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
             else e.Effect = DragDropEffects.None;
         }
 
         private void OnDragDrop(object sender, DragEventArgs e)
         {
-            if (IsRunning()) return;
             string[] dropped = e.Data.GetData(DataFormats.FileDrop) as string[];
             if (dropped != null) AddPaths(dropped);
         }
@@ -1021,6 +1031,18 @@ namespace EncodeMediaGui
         private bool IsRunning()
         {
             return running != null;
+        }
+
+        // A file the running script already has: its tracks, quality and place in the list can't change any more.
+        private bool IsLocked(string path)
+        {
+            return IsRunning() && path != null && runFiles.Contains(path);
+        }
+
+        private bool IsWaiting(string path)
+        {
+            int st;
+            return fileState.TryGetValue(path, out st) && st == StWaiting;
         }
 
         private static string ScriptPath()
@@ -1185,6 +1207,14 @@ namespace EncodeMediaGui
                 if (r != DialogResult.Yes) return;
             }
 
+            LaunchRun(queued, paths, outDir, false);
+        }
+
+        // Writes the file list and starts Encode-Media.ps1 hidden. followUp = a run started by itself for files added
+        // during the previous run: the log and the counts carry on, and Start's questions are not asked again.
+        private bool LaunchRun(List<string> queued, List<string> paths, string outDir, bool followUp)
+        {
+            string script = ScriptPath();
             // hand the list over in a text file (one path per line, UTF-8)
             try
             {
@@ -1194,7 +1224,7 @@ namespace EncodeMediaGui
             catch (Exception ex)
             {
                 MessageBox.Show(this, "Could not write the file list:\n\n" + ex.Message, "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
+                return false;
             }
 
             StringBuilder args = new StringBuilder();
@@ -1223,7 +1253,9 @@ namespace EncodeMediaGui
             psi.StandardErrorEncoding = Encoding.UTF8;
 
             SaveSettings();
-            ResetProgress(queued);
+            if (followUp) ContinueProgress(queued); else ResetProgress(queued);
+            runFiles.Clear();
+            foreach (string q in queued) runFiles.Add(q);
             try
             {
                 Process p = new Process();
@@ -1242,10 +1274,11 @@ namespace EncodeMediaGui
                 running = null;
                 DeleteTempList();
                 MessageBox.Show(this, "Could not start PowerShell:\n\n" + ex.Message, "cVa Encoder for Plex", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
+                return false;
             }
             SetBusy(true);
-            SetStatus("Encoding " + queued.Count + " file(s). You can minimise this window; closing it stops the encode.", false);
+            SetStatus((followUp ? "Next run: encoding " : "Encoding ") + queued.Count + " file(s). You can add more files meanwhile; closing the window stops the encode.", false);
+            return true;
         }
 
         // ------------------------------------------------------------------ progress from Encode-Media.ps1
@@ -1287,6 +1320,50 @@ namespace EncodeMediaGui
             lblDetail.Text = "";
             lblPct.Text = "";
             pbFile.Style = ProgressBarStyle.Marquee;
+        }
+
+        // A follow-up run: the log and the counts of the earlier run(s) are kept.
+        private void ContinueProgress(List<string> queued)
+        {
+            cancelling = false;
+            currentPath = null;
+            currentJobDir = null;
+            lastError = null;
+            runTotal = queued.Count;
+            foreach (string p in queued) SetRowStatus(p, StQueued, "Queued");
+            AppendLog("");
+            AppendLog("===== Next run: " + queued.Count + " file(s) added during the previous run =====");
+            lblNow.Text = "Starting the next run...";
+            lblStep.Text = "Checking the encoder";
+            lblDetail.Text = "";
+            lblPct.Text = "";
+            pbFile.Style = ProgressBarStyle.Marquee;
+        }
+
+        // Starts a run for the files added during the one that just ended, with the same output folder and options.
+        // Files whose tracks are still being read, or with no audio track ticked, keep waiting for a later run.
+        private bool StartFollowUp()
+        {
+            List<string> queued = new List<string>();
+            List<string> paths = new List<string>();
+            foreach (ListViewItem it in lv.Items)
+            {
+                string src = (string)it.Tag;
+                if (!IsWaiting(src)) continue;
+                if (!File.Exists(src)) { cntFail++; SetRowStatus(src, StFailed, "Failed: the file no longer exists"); continue; }
+                FileTracks ft;
+                tracks.TryGetValue(src, out ft);
+                if (ft != null && ft.State == 0) continue;
+                if (ft != null && ft.State == 1 && ft.Audio.Count > 0 && CountKept(ft, true) == 0) continue;
+                string aSpec = "", sSpec = "", cSpec = "";
+                if (ft != null && ft.State == 1) { aSpec = AudioSpec(ft); sSpec = SubSpec(ft); cSpec = ConvertSpec(ft); }
+                queued.Add(src);
+                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src));
+            }
+            if (queued.Count == 0) return false;
+            string outDir = txtOut.Text.Trim().Trim(new char[] { '"' });
+            try { Directory.CreateDirectory(outDir); } catch { return false; }
+            return LaunchRun(queued, paths, outDir, true);
         }
 
         private void OnEncoderOutput(object sender, DataReceivedEventArgs e)
@@ -1455,6 +1532,18 @@ namespace EncodeMediaGui
                 if (st == StQueued || st == StRunning)
                     SetRowStatus(k, wasCancelled ? StCancelled : StFailed, wasCancelled ? "Cancelled" : "Not finished");
             }
+
+            // files added during the run: carry on with them, unless the run was cancelled or hit a fatal error
+            if (!wasCancelled && lastError == null && StartFollowUp()) return;
+            int notStarted = 0;
+            keys = new List<string>(fileState.Keys);
+            foreach (string k in keys)
+            {
+                if (fileState[k] != StWaiting) continue;
+                notStarted++;
+                SetRowStatus(k, StCancelled, wasCancelled ? "Not started" : "Not started: tick an audio track, then Start");
+            }
+            runFiles.Clear();
             SetBusy(false);
             UpdateTotals();
             Text = "cVa Encoder for Plex " + Program.VersionText();
@@ -1462,6 +1551,7 @@ namespace EncodeMediaGui
             lblDetail.Text = "";
 
             string counts = "Encoded " + cntOk + ", skipped " + cntSkip + ", failed " + cntFail + ".";
+            if (notStarted > 0 && !wasCancelled) counts += "\n" + notStarted + " file(s) added during the run were not started (no audio track ticked, or tracks still being read). Check them and press Start.";
             if (wasCancelled)
             {
                 pbFile.Value = 0;
@@ -1470,7 +1560,7 @@ namespace EncodeMediaGui
                 lblStep.Text = counts;
                 SetStatus("Encoding was cancelled. " + counts, false);
             }
-            else if (code == 0)
+            else if (code == 0 && cntFail == 0)   // counts cover follow-up runs too
             {
                 pbFile.Value = 1000;
                 lblPct.Text = "100%";
@@ -1511,23 +1601,20 @@ namespace EncodeMediaGui
 
         private void SetBusy(bool busy)
         {
-            btnAdd.Enabled = !busy;
-            btnAddFolder.Enabled = !busy;
-            btnRemove.Enabled = !busy;
+            // adding, removing waiting files, tracks and quality stay available during a run (for the next run);
+            // the output folder and the options apply to the whole session, so they are locked
             btnClear.Enabled = !busy;
             btnBrowse.Enabled = !busy;
             btnStart.Enabled = !busy;
             btnCancel.Enabled = busy;
             txtOut.Enabled = !busy;
-            cmbQuality.Enabled = !busy;
-            txtKbps.Enabled = !busy;
             cmbResolution.Enabled = !busy;
             chkDelete.Enabled = !busy;
             chkTags.Enabled = !busy;
             chkChapters.Enabled = !busy;
             chkCover.Enabled = !busy;
             chkNames.Enabled = !busy;
-            if (busy) UpdateTrackControls(false); else ShowTracks();
+            ShowTracks();
             if (!busy) chkDelete.Checked = false; // never carried over to the next run
         }
 
@@ -1741,7 +1828,10 @@ namespace EncodeMediaGui
 
         private void UpdateTrackControls(bool ready)
         {
-            bool on = ready && !IsRunning();
+            // during a run only the files that are waiting for the next run can be changed
+            string sel = lv.SelectedItems.Count == 1 ? (string)lv.SelectedItems[0].Tag : null;
+            bool on = ready && !IsLocked(sel);
+            if (ready && !on) lblTracks.Text = "This file is in the running encode, so its tracks can't be changed now.";
             // the lists stay enabled (a disabled list turns grey); ticks are refused in OnTrackCheck instead
             tracksEditable = on;
             lvAudio.Invalidate();
@@ -1834,15 +1924,16 @@ namespace EncodeMediaGui
             defaultQuality = q;
             string name = QualityText(q, bitrateKbps);
             int n = 0;
+            // files in the running encode keep the quality they started with
             if (lv.SelectedItems.Count > 0)
             {
-                foreach (ListViewItem it in lv.SelectedItems) { SetFileQuality(it, q); n++; }
-                SetStatus("Quality " + name + " set for " + n + " selected file(s).", false);
+                foreach (ListViewItem it in lv.SelectedItems) { if (IsLocked((string)it.Tag)) continue; SetFileQuality(it, q); n++; }
+                SetStatus("Quality " + name + " set for " + n + " selected file(s)" + (IsRunning() ? " (files being encoded keep theirs)." : "."), false);
             }
             else
             {
-                foreach (ListViewItem it in lv.Items) { SetFileQuality(it, q); n++; }
-                if (n > 0) SetStatus("Quality " + name + " set for all " + n + " file(s).", false);
+                foreach (ListViewItem it in lv.Items) { if (IsLocked((string)it.Tag)) continue; SetFileQuality(it, q); n++; }
+                if (n > 0) SetStatus("Quality " + name + " set for " + (IsRunning() ? n + " waiting file(s)." : "all " + n + " file(s)."), false);
             }
             SaveSettings();
         }
@@ -2017,6 +2108,7 @@ namespace EncodeMediaGui
             if (st == StFailed) return T.Bad;
             if (st == StSkipped || st == StCancelled) return T.Warn;
             if (st == StQueued) return T.Muted;
+            if (st == StWaiting) return T.AccentText;
             return T.Text;
         }
 
