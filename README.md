@@ -1,105 +1,116 @@
 # cVa Encoder for Plex
 
-Batch re-encoder for a Plex library. Re-encodes movies to 10-bit HEVC (capped at 1080p or 720p) with the GPU - NVIDIA NVENC or Intel Quick Sync - keeping Dolby Vision and HDR10+. A Windows app picks the files, tracks and options and shows the progress; a PowerShell script does the encoding.
+Shrink your Plex movie library without losing what matters. cVa Encoder for Plex is a free Windows app that re-encodes movies to 10-bit HEVC (H.265) using your graphics card, so a 20-60 GB file usually ends up around 3-10 GB, while keeping Dolby Vision, HDR10+ and the audio and subtitle tracks you pick.
 
-- Quality presets aimed at a bitrate range (2-3 up to 10-15 Mbps), or a fixed average bitrate
-- Dolby Vision (profile 7 converted to 8.1) and HDR10+ kept; HDR10 metadata checked and repaired
-- Choose the audio and subtitle tracks per file; audio copied or converted to E-AC-3
-- Removes tags, chapters, cover art and track names if you want; optional source deletion after the output is verified
-- Dark and light theme
+![cVa Encoder for Plex](docs/screenshot-dark.png)
+
+- **Fast:** uses the video encoder on your GPU: NVIDIA (NVENC) or Intel Quick Sync
+- **HDR kept:** Dolby Vision (profile 7 discs converted to 8.1, which Plex plays), HDR10+ and HDR10
+- **Predictable sizes:** quality presets aimed at a bitrate range, or a fixed average bitrate
+- **Your tracks only:** tick the audio and subtitle tracks to keep in each movie; audio can be copied or converted to E-AC-3 5.1
+- **Clean files:** optionally removes tags, chapters, cover art and track names
+- **Safe by default:** never overwrites anything; deleting the originals is off unless you turn it on
 
 Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 
-## Install
+## Requirements
 
-1. Download `cVa-Encoder-for-Plex-Setup-<version>.exe` from [Releases](https://github.com/djaycva/cVa-Encoder-for-Plex/releases).
-2. Run it. Windows SmartScreen may warn because the installer is not code-signed: click **More info > Run anyway**.
-3. The installer checks for [MKVToolNix](https://mkvtoolnix.download) and offers to install it with winget.
+- Windows 10 or 11, 64-bit
+- One of these:
+  - an **NVIDIA** graphics card (GTX 10-series or newer)
+  - an **Intel** processor with Quick Sync graphics (7th generation or newer for 10-bit HEVC; 11th generation or newer recommended)
 
-Needs Windows 10 or 11 (64-bit) and an NVIDIA GPU or an Intel CPU with Quick Sync. FFmpeg, dovi_tool and hdr10plus_tool are included.
+  AMD graphics cards are not supported.
+- [MKVToolNix](https://mkvtoolnix.download). The installer offers to install it for you.
+- Free disk space on the output drive of roughly the size of the largest movie
 
-> **Back up first.** With "Delete the source files" on, originals are deleted permanently (not to the Recycle Bin) after the output is verified. The software comes with no warranty (see the license).
+## Download and install
+
+1. Open the [latest release](https://github.com/djaycva/cVa-Encoder-for-Plex/releases/latest) and download **`cVa-Encoder-for-Plex-Setup-<version>.exe`** under *Assets*.
+2. Run the downloaded file. The installer isn't code-signed, so Windows may show **"Windows protected your PC"**. Click **More info**, then **Run anyway**.
+3. Follow the installer. If MKVToolNix isn't found, it asks to install it:
+   - **Yes** installs it with winget (needs internet).
+   - **No** skips it; you'll need to install it yourself before encoding.
+4. Start **cVa Encoder for Plex** from the Start menu or the desktop shortcut.
+
+**Updating:** download the newer setup and run it. It upgrades in place and keeps your settings.
+
+## Getting started
+
+1. **Choose where to save.** Under *Save to* on the right, click **Change** and pick a folder, such as a new folder in your Plex movies library. Use a different folder from the originals: files are never overwritten, so a movie that is already an `.mkv` in that same folder would be skipped.
+2. **Add movies.** Click **Add files** or **Add folder**, or drag movies or folders onto the queue. Supported: `.mkv .mp4 .mov .m4v .avi .ts .m2ts .wmv .webm`.
+3. **Tick the tracks to keep.** Click a movie in the queue. Its audio and subtitle tracks appear in *Tracks* below. **Nothing is ticked at first.** Tick at least one audio track for every movie, plus any subtitles you want. Unticked tracks are left out.
+   - To convert an audio track (for example TrueHD or DTS) to E-AC-3 5.1, which most devices play directly, highlight it and click **Convert highlighted audio to E-AC-3 5.1 / copy**.
+4. **Pick a quality** (see the table below). With no movie selected, the choice applies to every movie. With movies selected, it applies only to those, so each movie can have its own quality.
+5. **Pick a resolution:** 1080p or 720p. Larger pictures are scaled down; smaller ones are never scaled up.
+6. Click **Start**. Each movie shows its progress, speed and time left. You can cancel at any time.
+
+![Encoding in progress](docs/screenshot-encoding.png)
+
+Encoded movies appear in the output folder only when they are complete. While a movie is being worked on, its files are kept in an `EncodeMedia-Temp` folder there, which Plex ignores.
+
+### Which quality should I pick?
+
+| Preset | Video bitrate | Typical 2-hour movie* | Good for |
+|---|---|---|---|
+| Low | 2-3 Mbps | 2-3 GB | phones, tablets, saving the most space |
+| Medium | 3-5 Mbps | 3-5 GB | most TVs; animation |
+| **High** (default) | 5-8 Mbps | 5-7 GB | big TVs; a good balance |
+| Very high | 8-10 Mbps | 7-9 GB | large screens, grainy films |
+| Extreme | 10-15 Mbps | 9-13 GB | when quality matters more than space |
+| Average bitrate | your choice | bitrate × length | an exact size (like HandBrake's "Avg Bitrate") |
+
+\* Video only. Kept audio tracks add to this, and a lossless track such as TrueHD Atmos can add several GB.
+
+Before each movie, the presets spend 1-2 minutes encoding short samples. This finds the setting that lands in the range, and the whole movie is then encoded at a constant quality. A preset never aims above the original's own bitrate, so a file can't grow.
+
+### Other options
+
+- **Remove from the encoded files:** tags, chapters, cover art and track names. All are on by default; switch off what you want to keep.
+- **Delete the source files:** deletes each original **permanently** (not to the Recycle Bin), but only after its encoded file has been checked to be complete. It turns itself off again after every run. **Keep a backup** until you're happy with the results.
+- **Top-right buttons:** open the output folder, open the logs, and switch between dark and light mode.
+
+![Light mode](docs/screenshot-light.png)
+
+## Troubleshooting
+
+**Windows says "Windows protected your PC".** This is expected for apps that aren't code-signed. Click **More info**, then **Run anyway**.
+
+**"No audio track is ticked".** Click each movie in the queue and tick the audio track(s) to keep.
+
+**A movie failed.** The log opens by itself at the bottom of the window. For full details, click the logs button (top right). It opens `%LOCALAPPDATA%\EncodeMedia\Logs`, which has one log per movie plus `encode_summary.csv`. Common causes:
+- MKVToolNix isn't installed.
+- The graphics driver is outdated. Update it from NVIDIA or Intel.
+- The PC has neither an NVIDIA card nor Intel Quick Sync (for example only an AMD card).
+- The output drive is full.
+
+**A movie was skipped.** An encoded file with the same name already exists in the output folder. Nothing is overwritten, so move or delete the old one first.
+
+**The file is bigger or smaller than I expected.** The bitrate range covers the video only; audio comes on top. Very clean or very grainy films can land slightly outside the range. Try the next preset up or down, or use *Average bitrate*.
+
+**Where are my settings?** In `%APPDATA%\EncodeMedia\settings.ini`. Logs are in `%LOCALAPPDATA%\EncodeMedia\Logs`.
+
+**How do I uninstall?** Go to **Settings > Apps > Installed apps > cVa Encoder for Plex > Uninstall**. It asks whether to delete your settings and logs too. Your encoded movies are never touched.
+
+Found a bug or have an idea? [Open an issue](https://github.com/djaycva/cVa-Encoder-for-Plex/issues). Please attach the log of the movie concerned.
 
 ## Support the project
 
-If the app saves you time or disk space, you can support it with the **Sponsor** button at the top of the repository page ([GitHub Sponsors](https://github.com/sponsors/djaycva)). It's entirely optional.
+The app is free. If it saves you time or disk space, you can support it with the **Sponsor** button at the top of this page ([GitHub Sponsors](https://github.com/sponsors/djaycva)). It's entirely optional.
+
+## For developers
+
+How it's built, how the encoding works, and the command-line options: see the [developer guide](docs/DEVELOPMENT.md).
 
 ## License
 
-The app's code is released under the [MIT License](LICENSE). The installer also contains third-party programs under their own licenses: FFmpeg (GPL-3.0), dovi_tool and hdr10plus_tool (MIT). See [installer/licenses](installer/licenses/THIRD-PARTY-NOTICES.txt); the texts are installed to `licenses\` in the program folder.
+The app's code is released under the [MIT License](LICENSE). It comes with no warranty.
 
-Called "Encode Media" before 2.2.0. The exe, the source files and the data folders keep the old `EncodeMedia` names so settings and logs carry over.
+The installer also includes these programs, each under its own license:
+- FFmpeg (GPL-3.0)
+- dovi_tool (MIT)
+- hdr10plus_tool (MIT)
 
-## Folder layout
+See [THIRD-PARTY-NOTICES](installer/licenses/THIRD-PARTY-NOTICES.txt). The license texts are installed to `licenses\` in the program folder.
 
-```
-Build.bat                 builds dist\EncodeMedia.exe and the installer
-src\
-  EncodeMedia.cs          the app (WinForms, C# 5 - built with the compiler that ships with Windows)
-  Encode-Media.ps1        the encoder (PowerShell 5.1+)
-  Run-Encode.bat          command-line launcher
-installer\
-  EncodeMedia.iss         Inno Setup script (install, upgrade, uninstall, MKVToolNix check)
-  Make-Icon.ps1           draws EncodeMedia.ico
-  EncodeMedia.ico
-  licenses\               license texts of the bundled tools (installed with the app)
-.github\FUNDING.yml       the Sponsor button
-tools\                    third-party tools, not in git
-  ffmpeg\ffmpeg.exe, ffprobe.exe        https://www.gyan.dev/ffmpeg/builds/
-  dovi_tool\dovi_tool.exe               https://github.com/quietvoid/dovi_tool
-  hdr10plus_tool\hdr10plus_tool.exe     https://github.com/quietvoid/hdr10plus_tool
-dist\                     build output, not in git
-archive\                  old copies from before git, not in git
-```
-
-MKVToolNix must be installed separately (`winget install -e --id MoritzBunkus.MKVToolNix`); the installer offers to do it.
-
-## Building
-
-```
-Build.bat          app + installer  ->  dist\EncodeMedia.exe, dist\cVa-Encoder-for-Plex-Setup-<version>.exe
-Build.bat exe      app only (run dist\EncodeMedia.exe straight from the repo)
-```
-
-The installer needs Inno Setup 6.3+ (`winget install -e --id JRSoftware.InnoSetup`).
-For a new release, bump `AssemblyFileVersion` / `AssemblyVersion` at the top of `src\EncodeMedia.cs`; the installer takes its version from the exe and upgrades older installs in place (downgrades are refused).
-
-## How it works
-
-- **Output folder**: chosen in the app the first time and remembered (`%APPDATA%\EncodeMedia\settings.ini`). There is no built-in default.
-- **Temporary files**: an `EncodeMedia-Temp` folder inside the output folder (same drive, so the finished file is moved in instantly). Files are built there and only moved to the output folder when complete; the temp folder is removed when empty. It contains a `.plexignore` so Plex skips it.
-- **Logs**: `%LOCALAPPDATA%\EncodeMedia\Logs` - one log per file plus `encode_summary.csv` ("Open logs" in the app).
-- **Progress**: the app runs the script hidden with `-GuiMode` and shows each step, percentage, speed and time left, plus the script output. Cancel stops the encode and removes the unfinished file's temp files (a Dolby Vision file whose video is already encoded keeps it, so the next run resumes).
-- **Quality** (per file - the dropdown sets the selected files, or all files when none is selected; new files get the last choice):
-
-  | Preset | Video bitrate | Starting number QSV / NVENC |
-  |---|---|---|
-  | Low | 2-3 Mbps | 25 / 27 |
-  | Medium | 3-5 Mbps | 23 / 25 |
-  | High (default) | 5-8 Mbps | 21 / 23 |
-  | Very High | 8-10 Mbps | 19 / 21 |
-  | Extreme | 10-15 Mbps | 17 / 19 |
-
-  The range is never set above 90% of the source's own video bitrate (a 5.4 Mbps source on Extreme is aimed at 3.6-4.8 Mbps), since a higher bitrate than the source only makes the file bigger. "Balanced" from earlier versions is read as Medium.
-
-  Before each encode, 8 samples of 15 s spread over the film are encoded and the quality number (QSV `global_quality`, NVENC `cq`) is adjusted until the predicted video bitrate is inside the range (up to 4 tries, about 1-2 minutes). The whole film is then encoded at that constant quality, so the result lands in or close to the range. The range is for the video only; kept audio tracks add to the file (TrueHD Atmos can add 3-6 Mbps). Settings: `$QualityPresets`, `$QualityLimits`, `$SampleCount` in the script.
-- **Average bitrate** (last item in the quality list, like HandBrake's "Avg Bitrate"): type a video bitrate in kbps (500-80000) and the whole film is encoded to that average, with no sampling. VBR with peaks up to 2x the target (QSV `-b:v/-maxrate/-bufsize`; NVENC VBR with multipass). File size is predictable, but quality varies with the film: easy scenes get more than they need, grainy or dark ones may get too little. On the command line: `-Quality 9000k`. Remembered as `Bitrate=` in settings.ini.
-- **Remove from the encoded files** (all ticked by default): tags, chapters, cover art / attachments, track names (the name of every video, audio and subtitle track, cleared with mkvpropedit after the encode).
-- **No hard bitrate cap**: constant-quality encoding (QSV ICQ, NVENC VBR with `-cq`) at the number picked from the samples, so easy and hard scenes still get what they need.
-- **Resolution**: 1080p or 720p - the picture is scaled down to fit 1920x1080 / 1280x720, never up.
-- **Speed**: always the slowest, most efficient setting (QSV `slow`, NVENC `p7`).
-- Encoder: always automatic - NVIDIA NVENC when an NVIDIA GPU is present and works, otherwise Intel Quick Sync. There is no setting for it.
-- Window: header bar (output folder, logs, dark/light switch), the queue and the selected file's tracks on the left, settings on the right, and a footer with the progress and Start / Cancel. The log is folded away behind "Show log" (and opens by itself when a file fails). All controls are custom-drawn in `EncodeMedia.cs` (cards, buttons, switches, choice lists, progress bar), so it still builds with the compiler that ships with Windows.
-- Dark mode by default; the sun/moon button in the header switches to light and is remembered (`Theme=` in settings.ini).
-- Dolby Vision: extract RPU (and HDR10+) -> encode -> re-inject -> mux with mkvmerge. Profile 7 (UHD Blu-ray) RPUs are converted to profile 8.1 (`dovi_tool -m 2`), since the output is single-layer.
-- HDR10 static metadata (mastering display, MaxCLL/MaxFALL): checked after every HDR encode; if the encoder did not carry it over, the source values are written into the MKV video track.
-- Source deletion is only done when the video track of the output is as long as the source's (within 2 s); the whole-file length is not used, because audio can run longer than the picture.
-- Per-file audio and subtitle track selection; audio copied or converted to E-AC-3 (max 5.1).
-- Never overwrites outputs or sources; optional source deletion after the output is verified.
-
-## Command line
-
-```
-src\Run-Encode.bat -FileList list.txt -OutputFolder E:\Movies -Quality High -Resolution 1080p -KeepSource
-src\Run-Encode.bat -Quality VeryHigh  # encodes %LOCALAPPDATA%\EncodeMedia\Pending into the app's saved output folder
-```
+Plex is a trademark of Plex, Inc. Dolby Vision is a trademark of Dolby Laboratories. HDR10+ is a trademark of HDR10+ Technologies, LLC.
