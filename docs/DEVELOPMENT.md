@@ -38,6 +38,8 @@ Build.bat exe      app only (run dist\EncodeMedia.exe straight from the repo)
 The installer needs Inno Setup 6.3+ (`winget install -e --id JRSoftware.InnoSetup`).
 For a new release, bump `AssemblyFileVersion` / `AssemblyVersion` at the top of `src\EncodeMedia.cs`; the installer takes its version from the exe and upgrades older installs in place (downgrades are refused).
 
+GitHub Actions (`.github/workflows/build.yml`) runs the same build on a clean Windows machine for every push to `main` and every pull request. It downloads the tools from their releases (checked against pinned SHA-256 hashes) and keeps the installer as an artifact of the run. Pushing a tag such as `v2.5.0` also attaches the installer to a draft release for that tag. To update a bundled tool, change its URL and hash in the workflow. The workflow marks where a code-signing step goes.
+
 ## How it works
 
 - **Output folder**: chosen in the app the first time and remembered (`%APPDATA%\EncodeMedia\settings.ini`). There is no built-in default.

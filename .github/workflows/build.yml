@@ -1,0 +1,99 @@
+# Builds EncodeMedia.exe and the installer on a clean Windows machine, the same way Build.bat does on a PC.
+# - Every push to main and every pull request: the installer is kept as a downloadable artifact of the run.
+# - Pushing a tag like v2.5.0: the installer is also attached to a draft release for that tag (publish it by hand).
+# The third-party tools are downloaded from their GitHub releases and checked against pinned SHA-256 hashes.
+# Code signing: once a signing service is set up, its step goes where "Sign" is marked below.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download bundled tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = @(
+            @{ Url = 'https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip'
+               Sha = '60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba'
+               Files = @{ 'ffmpeg.exe' = 'tools\ffmpeg'; 'ffprobe.exe' = 'tools\ffmpeg' } }
+            @{ Url = 'https://github.com/quietvoid/dovi_tool/releases/download/2.3.4/dovi_tool-2.3.4-x86_64-pc-windows-msvc.zip'
+               Sha = '0d9733d311dfe49f9dca0c350f7e6d978182673d333c6f07f7365daf9e6c81eb'
+               Files = @{ 'dovi_tool.exe' = 'tools\dovi_tool' } }
+            @{ Url = 'https://github.com/quietvoid/hdr10plus_tool/releases/download/1.7.2/hdr10plus_tool-1.7.2-x86_64-pc-windows-msvc.zip'
+               Sha = '82b2d560073941b14c6511a431f429e33e134e5caefb60d7e8f6f6e6da8e16ba'
+               Files = @{ 'hdr10plus_tool.exe' = 'tools\hdr10plus_tool' } }
+          )
+          $tmp = Join-Path $env:RUNNER_TEMP 'tools'
+          foreach ($t in $tools) {
+            $zip = Join-Path $tmp ([IO.Path]::GetFileName($t.Url))
+            $out = $zip -replace '\.zip$', ''
+            New-Item -ItemType Directory -Force $tmp | Out-Null
+            Invoke-WebRequest $t.Url -OutFile $zip
+            $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+            if ($got -ne $t.Sha) { throw "SHA-256 mismatch for $($t.Url): $got" }
+            Expand-Archive $zip $out
+            foreach ($name in $t.Files.Keys) {
+              $src = Get-ChildItem $out -Recurse -Filter $name | Select-Object -First 1
+              if (-not $src) { throw "$name not found in $($t.Url)" }
+              New-Item -ItemType Directory -Force $t.Files[$name] | Out-Null
+              Copy-Item $src.FullName $t.Files[$name]
+            }
+          }
+          Get-ChildItem tools -Recurse -File | Get-FileHash | ForEach-Object { "$($_.Hash)  $($_.Path)" }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Build
+        shell: cmd
+        run: Build.bat nopause
+
+      # Sign: sign dist\EncodeMedia.exe before the installer is built, and the installer afterwards
+      # (or use Inno Setup's SignTool setting, which also signs the uninstaller).
+
+      - name: Show output
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist -Filter 'cVa-Encoder-for-Plex-Setup-*.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'No installer was built.' }
+          Get-FileHash dist\EncodeMedia.exe, $setup.FullName | ForEach-Object { "$($_.Hash)  $($_.Path)" }
+          "SETUP=$($setup.FullName)" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: ${{ env.SETUP }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - name: Attach to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "cVa Encoder for Plex ${GITHUB_REF_NAME#v}" --notes "Draft: add release notes, then publish."
+          gh release upload "$GITHUB_REF_NAME" cVa-Encoder-for-Plex-Setup-*.exe --repo "$GITHUB_REPOSITORY" --clobber
