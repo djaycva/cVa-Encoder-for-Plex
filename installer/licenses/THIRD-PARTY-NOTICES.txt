@@ -1,0 +1,35 @@
+cVa Encoder for Plex - third-party software
+============================================
+
+cVa Encoder for Plex itself is released under the MIT License (see LICENSE.txt).
+The installer also contains the following programs, unchanged. Each is a separate program that
+cVa Encoder for Plex runs; each keeps its own license.
+
+
+FFmpeg (ffmpeg.exe, ffprobe.exe) - version 9.0.2, "essentials" build by gyan.dev
+  License: GNU General Public License version 3 (ffmpeg-GPL-3.0.txt), as this build
+           is configured with --enable-gpl --enable-version3.
+  Project:      https://ffmpeg.org
+  Build:        https://www.gyan.dev/ffmpeg/builds/
+  Source code:  https://ffmpeg.org/download.html#get-sources (FFmpeg 9.0.2), and the build's
+                configuration and component list at https://www.gyan.dev/ffmpeg/builds/
+  FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
+
+dovi_tool (dovi_tool.exe) - version 2.3.4
+  License: MIT (dovi_tool-LICENSE.txt)
+  Project and source code: https://github.com/quietvoid/dovi_tool
+
+hdr10plus_tool (hdr10plus_tool.exe) - version 1.7.2
+  License: MIT (hdr10plus_tool-LICENSE.txt)
+  Project and source code: https://github.com/quietvoid/hdr10plus_tool
+
+
+Not included: MKVToolNix (mkvmerge, mkvpropedit) is installed separately by the user
+(https://mkvtoolnix.download, GPL-2.0).
+
+
+Trademarks
+----------
+Plex is a trademark of Plex, Inc. Dolby Vision is a trademark of Dolby Laboratories.
+HDR10+ is a trademark of HDR10+ Technologies, LLC. This project is not affiliated with,
+endorsed by or sponsored by any of them.
