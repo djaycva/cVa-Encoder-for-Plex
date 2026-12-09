@@ -9,7 +9,7 @@
 #define AppName      "cVa Encoder for Plex"
 #define AppExe       "EncodeMedia.exe"
 #define AppPublisher "cVa"
-#define AppURL       "https://github.com/djaycva/Encoder-for-Plex"
+#define AppURL       "https://github.com/djaycva/cVa-Encoder-for-Plex"
 ; Never change this GUID: it is how a new version finds the installed one.
 #define AppGuid      "6F1D2B7C-4E8A-4C39-9B57-2A6E0C8D3F41"
 #define AppVersion   GetVersionNumbersString(AddBackslash(SourcePath) + "..\dist\" + AppExe)

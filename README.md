@@ -12,7 +12,7 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 
 ## Install
 
-1. Download `cVa-Encoder-for-Plex-Setup-<version>.exe` from [Releases](https://github.com/djaycva/Encoder-for-Plex/releases).
+1. Download `cVa-Encoder-for-Plex-Setup-<version>.exe` from [Releases](https://github.com/djaycva/cVa-Encoder-for-Plex/releases).
 2. Run it. Windows SmartScreen may warn because the installer is not code-signed: click **More info > Run anyway**.
 3. The installer checks for [MKVToolNix](https://mkvtoolnix.download) and offers to install it with winget.
 
