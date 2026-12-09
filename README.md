@@ -30,7 +30,7 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 ## Download and install
 
 1. Open the [latest release](https://github.com/djaycva/cVa-Encoder-for-Plex/releases/latest) and download **`cVa-Encoder-for-Plex-Setup-<version>.exe`** under *Assets*.
-2. Run the downloaded file. The installer isn't code-signed, so Windows may show **"Windows protected your PC"**. Click **More info**, then **Run anyway**. (Signing is on the way: see the [code signing policy](#code-signing-policy).)
+2. Run the downloaded file. The installer isn't code-signed, so Windows may show **"Windows protected your PC"**. Click **More info**, then **Run anyway**.
 3. Follow the installer. If MKVToolNix isn't found, it asks to install it:
    - **Yes** installs it with winget (needs internet).
    - **No** skips it; you'll need to install it yourself before encoding.
@@ -40,12 +40,22 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 
 ## Getting started
 
+### The main window at a glance
+
+- **Top:** how much your movies take now and about how much after encoding (during a run: how much you've saved so far). On the right: **Output folder**, **Logs**, **Show log**, **Settings** and the dark/light switch.
+- **Movies** (left): one row per movie, with a size bar and the size before and after. **Add files**, **Add folder**, the bin button (remove the selected movies) and **Clear** are above the list.
+- **Encode with** (right): quality, resolution, encoder, what to remove from the files, what to do with the originals, and where to save.
+- **Audio of ... and Subtitles** (below the list): the tracks of the selected movie.
+- **Bottom:** the progress, *When done*, **Cancel** and **Encode N movies**.
+
+### Step by step
+
 1. **Choose where to save.** Under *Save to* in the *Encode with* pane on the right, click **Change** and pick a folder, such as a new folder in your Plex movies library. Use a different folder from the originals: files are never overwritten, so a movie that is already an `.mkv` in that same folder would be skipped.
 2. **Add movies.** Click **Add files** or **Add folder**, or drag movies or folders onto the *Movies* list. Supported: `.mkv .mp4 .mov .m4v .avi .ts .m2ts .wmv .webm`, plus Blu-ray and DVD discs (see below).
 3. **Tick the tracks to keep.** Click a movie in the list. Its audio and subtitle tracks appear below the list (*Audio of ...* and *Subtitles*). **Nothing is ticked at first.** Tick at least one audio track for every movie, plus any subtitles you want (**Select all** above each list ticks every track; press it again to clear them). Unticked tracks are left out.
    - **Audio output:** each audio track is copied as it is, or converted to **E-AC-3** or **AAC** (at most 5.1; 7.1 is downmixed, stereo stays stereo). Highlight one or more audio tracks, then choose **Copy**, **E-AC-3** or **AAC** under the list (*Highlighted audio*). The tag at the end of each track shows the result (*copy*, *E-AC-3 5.1*, ...; *left out* when unticked). Converting TrueHD or DTS to E-AC-3 makes a track most devices play directly; AAC suits phones, tablets and web browsers. A track that is already in the chosen format (5.1 or less) is copied. Settings chooses what new movies start with.
    - **Add subtitle file:** adds a subtitle file (`.srt`, `.ass`, `.ssa` or `.sup`) to the selected movie as an extra subtitle track. The app reads the language and "forced" from the file name where it can (for example `Film (2012).en.forced.srt`) and asks you to confirm them. Added files show as **+** with a *SRT file* tag (or the file's format); untick one to leave it out, or highlight it and press **Delete** to remove it. `.srt` files that aren't UTF-8 are read in your PC's code page, so accented letters come out right.
-4. **Pick a quality** (see the table below). With no movie selected, the choice applies to every movie. With movies selected, it applies only to those, so each movie can have its own quality.
+4. **Pick a quality** under *Encode with*: *Low*, *Medium*, *High*, *Very high*, or *kbps* to type an average bitrate (see the table below). The line above the choices shows the range and which movies it applies to. With no movie selected, the choice applies to every movie. With movies selected, it applies only to those, so each movie can have its own quality.
 5. **Pick a resolution:** 1080p or 720p. Like the quality, it applies to the selected movies, or to all of them when none is selected; each movie's row shows its quality and resolution. Larger pictures are scaled down; smaller ones are never scaled up.
 6. **Leave the encoder on Auto** unless you have a reason not to (see [Other options](#other-options)).
 7. Click **Encode N movies** (bottom right). The running movie shows its step and a progress line in its row, and the bottom of the window shows the speed and time left. You can cancel at any time.
@@ -70,7 +80,7 @@ Encoded movies appear in the output folder only when they are complete. While a 
 | Medium | 3-5 Mbps | 3-5 GB | most TVs; animation |
 | **High** (default) | 5-8 Mbps | 5-7 GB | big TVs; a good balance |
 | Very high | 8-10 Mbps | 7-9 GB | large screens, grainy films |
-| Average bitrate | your choice | bitrate × length | an exact size (like HandBrake's "Avg Bitrate") |
+| kbps (average bitrate) | your choice | bitrate × length | an exact size (like HandBrake's "Avg Bitrate") |
 
 \* Video only. Kept audio tracks add to this, and a lossless track such as TrueHD Atmos can add several GB.
 
@@ -97,7 +107,7 @@ Before each movie, the presets spend 1-2 minutes encoding short samples. This fi
 - **Replace the original files:** start with *Replace the original files* (and so *Delete the source files*) ticked.
 - **Send removed originals to the Recycle Bin** (on by default): used by *Delete* and *Replace*. Off = deleted permanently.
 - **Updates:** **Check now**, or switch on *Check for updates when the app starts*. It only asks github.com for the latest version number; nothing is downloaded or installed by itself. When a newer version exists, a button at the top right opens its download page. Off by default.
-- **Always show the log:** opens the log panel at start-up and whenever an encode starts.
+- **Always show the log:** opens the log window at start-up and whenever an encode starts.
 
 Changes you make in the main window apply until you close the app; the next start uses your Settings again.
 
@@ -127,7 +137,7 @@ Changes you make in the main window apply until you close the app; the next star
 
 **The original wasn't deleted or replaced.** The log says why. The usual reason is that the Recycle Bin can't take the file (network or USB drive, or the Recycle Bin is off or too small), so the original was kept. The encoded movie is then in the output folder. Switch off *Send removed originals to the Recycle Bin* in Settings to delete such files permanently instead.
 
-**The file is bigger or smaller than I expected.** The bitrate range covers the video only; audio comes on top. Very clean or very grainy films can land slightly outside the range. Try the next preset up or down, or use *Average bitrate*.
+**The file is bigger or smaller than I expected.** The bitrate range covers the video only; audio comes on top. Very clean or very grainy films can land slightly outside the range. Try the next preset up or down, or choose *kbps* for an average bitrate.
 
 **Where are my settings?** In `%APPDATA%\EncodeMedia\settings.ini`. Logs are in `%LOCALAPPDATA%\EncodeMedia\Logs`.
 
@@ -139,19 +149,9 @@ Found a bug or have an idea? [Open an issue](https://github.com/djaycva/cVa-Enco
 
 The app is free. If it saves you time or disk space, you can support it with the **Sponsor** button at the top of this page ([GitHub Sponsors](https://github.com/sponsors/djaycva)). It's entirely optional.
 
-## Code signing policy
+## Privacy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-Signed files are built by [GitHub Actions](.github/workflows/build.yml) from the source in this repository. Each release is signed only after a maintainer approves it. Only the app (`EncodeMedia.exe`) and the installer are signed with this certificate. The bundled FFmpeg, dovi_tool and hdr10plus_tool programs are included as published by their authors.
-
-Team roles:
-- Committers and reviewers: [djaycva](https://github.com/djaycva)
-- Approvers: [djaycva](https://github.com/djaycva)
-
-Changes from anyone else (pull requests) are reviewed by a committer before they are merged.
-
-**Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network use is the installer's optional MKVToolNix install with winget, which it asks about first, and the update check, which only runs when you press **Check now** or switch it on in Settings (it is off by default) and only asks github.com for the latest version number.
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The only network use is the installer's optional MKVToolNix install with winget, which it asks about first, and the update check, which only runs when you press **Check now** or switch it on in Settings (it is off by default) and only asks github.com for the latest version number.
 
 ## For developers
 
