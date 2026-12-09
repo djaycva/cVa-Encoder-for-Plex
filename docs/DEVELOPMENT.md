@@ -59,23 +59,35 @@ Release steps: bump the version in `src\EncodeMedia.cs`, push, tag `vX.Y.Z` and 
 - **Progress**: the app runs the script hidden with `-GuiMode` and shows each step, percentage, speed and time left, plus the script output. Cancel stops the encode and removes the unfinished file's temp files (a Dolby Vision file whose video is already encoded keeps it, so the next run resumes).
 - **Quality** (per file - the dropdown sets the selected files, or all files when none is selected; new files get the last choice):
 
-  | Preset | Video bitrate | Starting number QSV / NVENC |
+  | Preset | Video bitrate | Starting number QSV / NVENC / CPU |
   |---|---|---|
-  | Low | 2-3 Mbps | 25 / 27 |
-  | Medium | 3-5 Mbps | 23 / 25 |
-  | High (default) | 5-8 Mbps | 21 / 23 |
-  | Very High | 8-10 Mbps | 19 / 21 |
+  | Low | 2-3 Mbps | 25 / 27 / 25 |
+  | Medium | 3-5 Mbps | 23 / 25 / 23 |
+  | High (default) | 5-8 Mbps | 21 / 23 / 21 |
+  | Very High | 8-10 Mbps | 19 / 21 / 19 |
 
   The range is never set above 90% of the source's own video bitrate (a 5.4 Mbps source on Very High is aimed at 3.7-4.9 Mbps), since a higher bitrate than the source only makes the file bigger. "Balanced" from earlier versions is read as Medium, and "Extreme" (10-15 Mbps, removed in 2.6) as Very High.
 
-  Before each encode, 8 samples of 15 s spread over the film are encoded and the quality number (QSV `global_quality`, NVENC `cq`) is adjusted until the predicted video bitrate is inside the range (up to 4 tries, about 1-2 minutes). The whole film is then encoded at that constant quality, so the result lands in or close to the range. The range is for the video only; kept audio tracks add to the file (TrueHD Atmos can add 3-6 Mbps). Settings: `$QualityPresets`, `$QualityLimits`, `$SampleCount` in the script.
-- **Average bitrate** (last item in the quality list, like HandBrake's "Avg Bitrate"): type a video bitrate in kbps (500-80000) and the whole film is encoded to that average, with no sampling. VBR with peaks up to 2x the target (QSV `-b:v/-maxrate/-bufsize`; NVENC VBR with multipass). File size is predictable, but quality varies with the film: easy scenes get more than they need, grainy or dark ones may get too little. On the command line: `-Quality 9000k`. Remembered as `Bitrate=` in settings.ini.
+  Before each encode, 8 samples of 15 s spread over the film are encoded and the quality number (QSV `global_quality`, NVENC `cq`, x265 `crf`) is adjusted until the predicted video bitrate is inside the range (up to 4 tries, about 1-2 minutes). The whole film is then encoded at that constant quality, so the result lands in or close to the range. The range is for the video only; kept audio tracks add to the file (TrueHD Atmos can add 3-6 Mbps). Settings: `$QualityPresets`, `$QualityLimits`, `$SampleCount` in the script.
+- **Average bitrate** (last item in the quality list, like HandBrake's "Avg Bitrate"): type a video bitrate in kbps (500-80000) and the whole film is encoded to that average, with no sampling. VBR with peaks up to 2x the target (QSV `-b:v/-maxrate/-bufsize`; NVENC VBR with multipass; x265 average bitrate). File size is predictable, but quality varies with the film: easy scenes get more than they need, grainy or dark ones may get too little. On the command line: `-Quality 9000k`. Remembered as `Bitrate=` in settings.ini.
 - **Remove from the encoded files** (all ticked by default): tags, chapters, cover art / attachments, track names (the name of every video, audio and subtitle track, cleared with mkvpropedit after the encode).
-- **No hard bitrate cap**: constant-quality encoding (QSV ICQ, NVENC VBR with `-cq`) at the number picked from the samples, so easy and hard scenes still get what they need.
+- **No hard bitrate cap**: constant-quality encoding (QSV ICQ, NVENC VBR with `-cq`, x265 CRF) at the number picked from the samples, so easy and hard scenes still get what they need.
 - **Resolution**: 1080p or 720p - the picture is scaled down to fit 1920x1080 / 1280x720, never up.
-- **Speed**: always the slowest, most efficient setting (QSV `slow`, NVENC `p7`).
-- Encoder: always automatic - NVIDIA NVENC when an NVIDIA GPU is present and works, otherwise Intel Quick Sync. There is no setting for it.
-- Window: header bar (output folder, logs, dark/light switch), the queue and the selected file's tracks on the left, settings on the right, and a footer with the progress and Start / Cancel. The log is folded away behind "Show log" (and opens by itself when a file fails). All controls are custom-drawn in `EncodeMedia.cs` (cards, buttons, switches, choice lists, progress bar), so it still builds with the compiler that ships with Windows.
+- **Speed**: the slowest, most efficient GPU setting (QSV `slow`, NVENC `p7`). The CPU uses x265 `medium` (`$X265Preset`), since slower x265 presets take far longer for little gain.
+- **Encoder** (`-Encoder Auto|NVENC|QSV|CPU`, the *Encoder* selector, default in Settings as `DefEncoder=`): before the run, a tiny test encode checks that the chosen encoder starts. *Auto* tries NVENC, then QSV, then the CPU. A chosen GPU encoder that fails stops the run with a message instead of falling back. The CPU path is libx265, Main 10 (`yuv420p10le`), with the software scaler; HDR10 adds `hdr10-opt=1:repeat-headers=1`, and Dolby Vision / HDR10+ go through the same RPU / metadata steps as on the GPU. One encode uses one encoder: ffmpeg can't share a single HEVC encode between the CPU and a GPU usefully, so there is no mixed mode.
+- **Blu-ray / DVD sources** (a folder holding `BDMV` or `VIDEO_TS`, that folder itself, a drive root, or an `.iso`, which is mounted with `Mount-DiskImage` and dismounted afterwards):
+  - Blu-ray titles are the playlists in `BDMV\PLAYLIST\*.mpls`, parsed by `Read-Mpls` (clip names and in/out times). Playlists under 2 minutes (`$MinTitleSeconds`) and duplicates are dropped. The main title is the longest playlist that doesn't repeat a clip (looping menus do).
+  - A playlist is copied, unchanged, to `<name>.title<N>.disc.mkv` in the temp folder with `mkvmerge` (which joins its clips in order and handles seamless branching). If mkvmerge can't read the playlist, ffmpeg joins the playlist's `.m2ts` clips (`concat:`) instead. With no playlists, each `.m2ts` is a title.
+  - DVD titles are the title sets (`VTS_xx_1.VOB`, `_2`, ...), largest first, joined with ffmpeg `concat:`.
+  - The copy is then encoded like any other file. Disc folders are never deleted or replaced; an `.iso` can be. Encrypted discs fail at the copy step with a message.
+  - The app shows the titles (`-ListAudio -DiscTitle N` prints `TITLE|number|label|seconds|bytes|main` lines before the tracks), and **Change title** re-reads the tracks of the chosen title. The title is the 9th field of the file list.
+- **Free space** (`Test-FreeSpace`): for a disc, the title size x 1.02 + 1 GB before the copy. Before encoding, 2 x the estimated output + 1 GB on the output drive (estimate: the lower of the source size and the preset's max bitrate x duration, plus 15% of the source for audio). When replacing an original on another drive, the estimate + 512 MB there too. A failed check fails that movie (step "Checking free space") before anything is written.
+- **Replace the original** (`-ReplaceSource`, 8th field `replace`): after the length check, the output is moved next to the original as `<name>.mkv` and the original is removed. Disc folders are never replaced. If the check fails, the original is kept and the output stays in the output folder.
+- **Recycle Bin** (`-RecycleSource`, on by default in the app, `RecycleSource=` in settings.ini): removed originals go to the Recycle Bin through `SHFileOperation` (`FO_DELETE` with `FOF_ALLOWUNDO`). `Test-CanRecycle` first checks that the file is on a fixed local drive and that the drive's Recycle Bin is on (`NukeOnDelete`) and large enough (`MaxCapacity` in `HKCU\...\Explorer\BitBucket\Volume\{GUID}`, default 5% of the drive). If it can't take the file, the original is kept (and not replaced), and the log says why.
+- **When everything is done** (app only): *Nothing / Sleep / Shut down*. After the last run of the queue ends without a cancel, a 60-second countdown with Cancel, then `Application.SetSuspendState` (sleep) or `shutdown.exe /s /t 0`. The choice resets to *Nothing* afterwards. A tray balloon announces the finish when the window isn't in front.
+- **Update check** (app only, off by default, `CheckUpdates=`): asks `https://api.github.com/repos/djaycva/cVa-Encoder-for-Plex/releases/latest` for `tag_name` and `html_url` only, on a background thread. A newer version shows a header button that opens the release page. Nothing is downloaded.
+- **Settings** (`%APPDATA%\EncodeMedia\settings.ini`): defaults from the Settings window are `DefTickAudio`, `DefTickSubs`, `DefQuality`, `DefBitrate`, `DefResolution`, `DefEncoder`, `DefKeepTags`, `DefKeepChapters`, `DefKeepCover`, `DefKeepTrackNames`, `DefOutputFolder`, `DefReplace`, `RecycleSource`, `CheckUpdates`, `AlwaysShowLog`. The others (`OutputFolder`, `Quality`, `Bitrate`, `Resolution`, `Remove*`, `Theme`, `LastInputDir`) remember the last session.
+- Window: header bar (output folder, logs, dark/light switch, Settings, and an update button when one is found), the queue and the selected file's tracks on the left, settings on the right, and a footer with the progress and Start / Cancel. The log is folded away behind "Show log" (and opens by itself when a file fails). It is 120 px high; when the screen has room the window grows by that much while the log is shown, so the queue and track lists keep their size. All controls are custom-drawn in `EncodeMedia.cs` (cards, buttons, switches, choice lists, progress bar), so it still builds with the compiler that ships with Windows.
 - Dark mode by default; the sun/moon button in the header switches to light and is remembered (`Theme=` in settings.ini).
 - Dolby Vision: extract RPU (and HDR10+) -> encode -> re-inject -> mux with mkvmerge. Profile 7 (UHD Blu-ray) RPUs are converted to profile 8.1 (`dovi_tool -m 2`), since the output is single-layer.
 - HDR10 static metadata (mastering display, MaxCLL/MaxFALL): checked after every HDR encode; if the encoder did not carry it over, the source values are written into the MKV video track.
@@ -88,4 +100,41 @@ Release steps: bump the version in `src\EncodeMedia.cs`, push, tag `vX.Y.Z` and 
 ```
 src\Run-Encode.bat -FileList list.txt -OutputFolder E:\Movies -Quality High -Resolution 1080p -KeepSource
 src\Run-Encode.bat -Quality VeryHigh  # encodes %LOCALAPPDATA%\EncodeMedia\Pending into the app's saved output folder
+src\Run-Encode.bat -InputFile "D:\Discs\Film (2012)" -DiscTitle 2 -Encoder CPU -OutputFolder E:\Movies
 ```
+
+Options of `Encode-Media.ps1`:
+
+| Option | What it does |
+|---|---|
+| `-InputFile <paths>` / `-FileList <file>` | What to encode (files, folders, disc folders, `.iso`). |
+| `-OutputFolder <folder>` | Where the results go. |
+| `-Quality Low\|Medium\|High\|VeryHigh\|<n>k` | Preset, or an average bitrate such as `9000k`. |
+| `-Resolution 1080p\|720p` | Largest picture size (never scaled up). |
+| `-Encoder Auto\|NVENC\|QSV\|CPU` | Which encoder to use (default Auto). |
+| `-KeepSource` | Don't delete the originals (without it they are deleted after a verified encode). |
+| `-ReplaceSource` | Put the result where the original is and remove the original. |
+| `-RecycleSource` | Send removed originals to the Recycle Bin; if it can't take one, keep it. |
+| `-DiscTitle <n>` | Blu-ray / DVD title to encode (0 = main title). |
+| `-KeepTags`, `-KeepChapters`, `-KeepCover`, `-KeepTrackNames` | Keep what is removed by default. |
+| `-AudioMode Copy\|Eac3`, `-AudioTracks 1,3` | Audio handling and which tracks to keep. |
+| `-ListAudio` | Print the titles, audio and subtitle tracks of `-InputFile` and exit (used by the app). |
+| `-GuiMode` | Print `@@` progress lines for the app. |
+
+The app passes a file list with one tab-separated line per movie:
+
+```
+path  audio  subs  convert  quality  1080p|720p  delete|keep  replace|""  discTitle|""
+```
+
+`audio` / `subs` are comma-separated track numbers, `convert` the audio tracks to turn into E-AC-3.
+
+### Testing hooks
+
+These environment variables make testing safe on a PC that is also used for real encodes:
+
+| Variable | Effect |
+|---|---|
+| `ENCODEMEDIA_DATA=<folder>` | Use this folder instead of `%LOCALAPPDATA%\EncodeMedia` for logs and the summary CSV. |
+| `ENCODEMEDIA_TEST_FREE=<bytes>` | Pretend every drive has this much free space (tests the free-space stop). |
+| `ENCODEMEDIA_TEST_POWER=1` | *Sleep* / *Shut down* count down for 3 s and only report what they would do. |
