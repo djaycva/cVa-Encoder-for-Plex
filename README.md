@@ -45,7 +45,7 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 - **Top:** how much your movies take now and about how much after encoding (during a run: how much you've saved so far). On the right: **Output folder**, **Logs**, **Show log**, **Settings** and the dark/light switch.
 - **Movies** (left): one row per movie, with a size bar and the size before and after. **Add files**, **Add folder**, the bin button (remove the selected movies) and **Clear** are above the list.
 - **Encode with** (right): quality, resolution, encoder, what to remove from the files, what to do with the originals, and where to save.
-- **Audio of ... and Subtitles** (below the list): the tracks of the selected movie.
+- **Audio of ..., Subtitles and Usage** (below the list): the tracks of the selected movie, and how busy the PC is (CPU, RAM and GPU).
 - **Bottom:** the progress, *When done*, **Pause**, **Cancel** and **Encode N movies**.
 
 ### Step by step
@@ -60,6 +60,7 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 5. **Pick a resolution:** 1080p or 720p. Like the quality, it applies to the selected movies, or to all of them when none is selected; each movie's row shows its quality and resolution. Larger pictures are scaled down; smaller ones are never scaled up.
 6. **Leave the encoder on Auto** unless you have a reason not to (see [Other options](#other-options)).
 7. Click **Encode N movies** (bottom right). The running movie shows its step and a progress line in its row, and the bottom of the window shows the speed and time left. While it encodes, Windows doesn't go to sleep by itself (the screen can still turn off). **Pause** stops the encode where it is, for example while you play a game, and **Resume** carries on; while paused the PC can sleep again. You can cancel at any time, paused or not.
+   - **Usage** (right of *Subtitles*): bars for the CPU, memory (RAM, used of total) and GPU of the whole PC, other programs included, updated every second. The GPU bar shows the busiest part of the graphics card, as Task Manager does. A bar is purple below 70%, yellow from 70% to 90% and red above 90%. With a limit set in Settings, a white line on the CPU and GPU bars marks it. On a narrow window the bars are hidden.
 
 **Sizes:** the big line at the top adds up your movies, for example *75.7 GB in 3 movies, about 19 GB after encoding*. Each movie's row shows its size as a bar: the whole bar is the original, the filled part the size after encoding, and the numbers on the right are the original (struck through) and the new size. Before encoding, the new size is an estimate from the quality and the film's length (plus the audio you keep); after a movie is done, its real size is shown. During a run, the top line counts what you've saved so far.
 
@@ -113,6 +114,8 @@ Before each movie, the presets spend 1-2 minutes encoding short samples. This fi
 - **Updates:** **Check now**, or switch on *Check for updates when the app starts*. It only asks github.com for the latest version number; nothing is downloaded or installed by itself. When a newer version exists, a button at the top right opens its download page. Off by default.
 - **Always show the log:** opens the log window at start-up and whenever an encode starts.
 - **Delete logs older than 30 days** (off by default): when the app starts, the logs of single movies that are older than 30 days are deleted. The summary (`encode_summary.csv`) is always kept.
+- **Limit encoding** (a slider, 50% to 100%; 100% = no limit, the default): keeps the PC usable while it encodes. The CPU work is held to that share of the processor. A graphics-card encode (NVENC or QSV) is paused for short moments so it runs only that share of the time, so its GPU bar moves a little. A lower limit makes encodes slower: at 50% they take about twice as long. A change applies right away, also to the encode that is running. Memory isn't limited.
+  - **Only while I'm using the PC:** the limit is lifted after 5 minutes without mouse or keyboard, so encodes run at full speed while you're away or asleep. It comes back as soon as you use the PC again. While it's lifted, the bars say *no limit while away*.
 
 Changes you make in the main window apply until you close the app; the next start uses your Settings again.
 

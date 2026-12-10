@@ -168,7 +168,7 @@ namespace EncodeMediaGui
             LoadSettings();
             ApplyTheme(chkDark.Checked);
             Load += delegate { ApplyNativeTheme(); };   // title bar, scroll bars and list headers need window handles
-            Shown += delegate { if (defUpdateCheck) CheckForUpdates(false); DeleteOldLogs(); };
+            Shown += delegate { if (defUpdateCheck) CheckForUpdates(false); DeleteOldLogs(); StartUsageMonitor(); };
             UpdateTotals();
 
             string script = ScriptPath();
@@ -407,10 +407,11 @@ namespace EncodeMediaGui
             card.Margin = new Padding(0);
             card.Padding = new Padding(S(28), S(12), S(24), S(6));
 
-            TableLayoutPanel g = Grid(2, 4);
+            TableLayoutPanel g = Grid(3, 4);
             g.Dock = DockStyle.Fill;
             g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
             g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            g.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(UsageColW)));   // CPU / RAM / GPU, hidden on a narrow window
             g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             g.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             g.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -441,7 +442,37 @@ namespace EncodeMediaGui
             lblSubsCount = CountLabel();
             btnAllSubs = SmallBtn("Select all");
             btnAllSubs.Click += delegate { TickAll(lvSubs); };
-            g.Controls.Add(TrackHead(new Control[] { lblSubs }, lblSubsCount, btnAllSubs, new Padding(S(20), 0, 0, S(4))), 1, 0);
+            g.Controls.Add(TrackHead(new Control[] { lblSubs }, lblSubsCount, btnAllSubs, new Padding(S(20), 0, S(20), S(4))), 1, 0);
+
+            // usage of the whole PC: the heading (with the limit from Settings) and three bars
+            usageHead = Grid(2, 1);
+            usageHead.AutoSize = true;
+            usageHead.Dock = DockStyle.Fill;
+            usageHead.Margin = new Padding(0, 0, 0, S(4));
+            usageHead.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            usageHead.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            Label uh = HeadLabel("Usage");
+            uh.Anchor = AnchorStyles.Left;
+            uh.Margin = new Padding(0, S(4), 0, S(4));
+            lblUsageLimit = CountLabel();
+            lblUsageLimit.Margin = new Padding(S(8), 0, 0, 0);
+            usageHead.Controls.Add(uh, 0, 0);
+            usageHead.Controls.Add(lblUsageLimit, 1, 0);
+            g.Controls.Add(usageHead, 2, 0);
+            usage = new UsageMeter();
+            usage.Dock = DockStyle.Top;
+            usage.Margin = new Padding(0, S(2), 0, 0);
+            g.Controls.Add(usage, 2, 1);
+            tips.SetToolTip(usage, "How busy the whole PC is (other programs too). GPU is its busiest part, as in Task Manager. Purple below 70%, yellow up to 90%, red above.");
+            card.Resize += delegate
+            {
+                bool show = ClientSize.Width >= S(UsageMinWindowW);
+                g.ColumnStyles[2].Width = show ? S(UsageColW) : 0;
+                usageHead.Visible = show;
+                usage.Visible = show;
+                lvSubs.Margin = new Padding(S(20), 0, show ? S(20) : 0, 0);
+            };
+            ShowUsageLimit();
 
             lvAudio = new FlatListView();
             lvAudio.CheckBoxes = true;
@@ -471,7 +502,7 @@ namespace EncodeMediaGui
             lvSubs.Columns.Add("Title", 0);
             SetupList(lvSubs, 32);
             lvSubs.Dock = DockStyle.Fill;
-            lvSubs.Margin = new Padding(S(20), 0, 0, 0);
+            lvSubs.Margin = new Padding(S(20), 0, S(20), 0);
             lvSubs.ItemCheck += OnTrackCheck;
             lvSubs.ItemChecked += OnSubChecked;
             lvSubs.Resize += delegate { FitRowColumns(); };
@@ -2329,6 +2360,7 @@ namespace EncodeMediaGui
                 p.Exited += OnEncoderExited;
                 running = p;
                 p.Start();
+                StartLimit(p);
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
             }
@@ -2473,6 +2505,7 @@ namespace EncodeMediaGui
             {
                 string[] f = body.Split(new char[] { '|' }, 2);
                 lblStep.Text = f.Length > 1 ? f[1] : "";
+                gpuStep = lblStep.Text.IndexOf("Encoding video (", StringComparison.Ordinal) >= 0 && lblStep.Text.IndexOf("CPU x265", StringComparison.Ordinal) < 0;
                 pbFile.Style = ProgressBarStyle.Marquee;
                 lblPct.Text = "";
                 lblDetail.Text = "";
@@ -2551,6 +2584,7 @@ namespace EncodeMediaGui
             if (running == null) return;
             cancelling = true;
             if (paused) { SuspendTree(false); paused = false; }   // a paused encode is resumed first, so it can be ended normally
+            StopThrottle();
             UpdatePauseButton();
             lblStep.Text = "Stopping...";
             btnCancel.Enabled = false;
@@ -2604,6 +2638,7 @@ namespace EncodeMediaGui
 
         private void OnFinished(int code)
         {
+            StopLimit();
             if (running != null) { try { running.Dispose(); } catch { } }
             running = null;
             DeleteTempList();
@@ -2920,8 +2955,10 @@ namespace EncodeMediaGui
                 if (r != DialogResult.Yes) { e.Cancel = true; return; }
                 running.Exited -= OnEncoderExited;
                 StopProcessTree();
+                StopLimit();
                 CleanUpAfterCancel();
             }
+            if (usageTimer != null) usageTimer.Dispose();
             SaveSettings();
         }
 
@@ -3707,6 +3744,299 @@ namespace EncodeMediaGui
                 error = err.Length > 0 ? err.ToString().Trim() : "no audio or subtitle tracks found";
         }
 
+        // ------------------------------------------------------------------ usage monitor and the limit from Settings
+        private const int UsageColW = 210;           // the usage column at the right of the tracks pane
+        private const int UsageMinWindowW = 1000;    // on a narrower window the column is hidden
+        private TableLayoutPanel usageHead;
+        private Label lblUsageLimit;
+        private UsageMeter usage;
+        private int defLimit = 100;                  // Settings: the share of the PC an encode may use (50-100; 100 = no limit)
+        private bool defLimitAway;                   // Settings: the limit only while someone uses the PC
+        private bool userAway;                       // no mouse or keyboard for AwayMs
+        private const int AwayMs = 5 * 60 * 1000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LastInputInfo { public uint cbSize, dwTime; }
+        [DllImport("user32.dll")]
+        private static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+        private static uint IdleMs()
+        {
+            LastInputInfo li = new LastInputInfo();
+            li.cbSize = (uint)Marshal.SizeOf(typeof(LastInputInfo));
+            return GetLastInputInfo(ref li) ? unchecked((uint)Environment.TickCount - li.dwTime) : 0;
+        }
+
+        // the limit in force now: none while away, if Settings says so
+        private int EffectiveLimit() { return defLimitAway && userAway ? 100 : defLimit; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MemoryStatusEx
+        {
+            public uint dwLength, dwMemoryLoad;
+            public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CpuRateInfo { public uint ControlFlags, CpuRate; }   // JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx m);
+        [DllImport("kernel32.dll")]
+        private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+        [DllImport("kernel32.dll")]
+        private static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref CpuRateInfo info, int size);
+        [DllImport("kernel32.dll")]
+        private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+        private System.Threading.Timer usageTimer;
+        private int usageBusy;
+        private long cpuLastIdle, cpuLastTotal;
+        private PerformanceCounterCategory gpuCat;
+        private Dictionary<string, CounterSample> gpuLast;
+        private bool gpuFailed;
+
+        private void StartUsageMonitor()
+        {
+            if (usageTimer == null) usageTimer = new System.Threading.Timer(delegate { SampleUsage(); }, null, 300, 1000);
+        }
+
+        // Once a second on a pool thread: the whole PC's CPU, memory and GPU.
+        private void SampleUsage()
+        {
+            if (Interlocked.Exchange(ref usageBusy, 1) == 1) return;
+            try
+            {
+                float cpu = -1;
+                long idle, kernel, user;
+                if (GetSystemTimes(out idle, out kernel, out user))
+                {
+                    long total = kernel + user;   // kernel time includes the idle time
+                    if (cpuLastTotal > 0 && total > cpuLastTotal)
+                        cpu = Math.Max(0f, Math.Min(100f, 100f * (1f - (float)(idle - cpuLastIdle) / (total - cpuLastTotal))));
+                    cpuLastIdle = idle;
+                    cpuLastTotal = total;
+                }
+                double used = 0, totalGb = 0;
+                MemoryStatusEx m = new MemoryStatusEx();
+                m.dwLength = (uint)Marshal.SizeOf(typeof(MemoryStatusEx));
+                if (GlobalMemoryStatusEx(ref m))
+                {
+                    totalGb = m.ullTotalPhys / 1073741824.0;
+                    used = (m.ullTotalPhys - m.ullAvailPhys) / 1073741824.0;
+                }
+                float gpu = SampleGpu();
+                bool away = IdleMs() >= AwayMs;
+                if (!IsHandleCreated || IsDisposed) return;
+                BeginInvoke(new MethodInvoker(delegate
+                {
+                    if (usage != null) usage.SetValues(cpu, used, totalGb, gpu);
+                    if (away != userAway) { userAway = away; if (defLimitAway && defLimit < 100) ApplyLimitNow(); }
+                }));
+            }
+            catch { }
+            finally { Interlocked.Exchange(ref usageBusy, 0); }
+        }
+
+        // The busiest GPU engine (3D, video decode / encode, copy...), all programs added up: what Task Manager shows.
+        // Intel Quick Sync encodes on the 3D and video engines, NVENC on its own encode engine. -1: not known yet,
+        // -2: this PC has no GPU counters.
+        private float SampleGpu()
+        {
+            if (gpuFailed) return -2;
+            try
+            {
+                if (gpuCat == null) gpuCat = new PerformanceCounterCategory("GPU Engine");
+                InstanceDataCollection util = gpuCat.ReadCategory()["utilization percentage"];
+                if (util == null) { gpuFailed = true; return -2; }
+                Dictionary<string, CounterSample> now = new Dictionary<string, CounterSample>();
+                Dictionary<string, float> engines = new Dictionary<string, float>();
+                foreach (InstanceData d in util.Values)
+                {
+                    now[d.InstanceName] = d.Sample;
+                    CounterSample old;
+                    if (gpuLast == null || !gpuLast.TryGetValue(d.InstanceName, out old)) continue;
+                    float v = CounterSample.Calculate(old, d.Sample);
+                    if (!(v > 0)) continue;
+                    // pid_<n>_luid_..._eng_<n>_engtype_<type>: one engine, used by one program
+                    int at = d.InstanceName.IndexOf("_luid_", StringComparison.Ordinal);
+                    string engine = at >= 0 ? d.InstanceName.Substring(at) : d.InstanceName;
+                    float sum;
+                    engines.TryGetValue(engine, out sum);
+                    engines[engine] = sum + v;
+                }
+                bool first = gpuLast == null;
+                gpuLast = now;
+                if (first) return -1;
+                float max = 0;
+                foreach (float v in engines.Values) max = Math.Max(max, v);
+                return Math.Min(100f, max);
+            }
+            catch { gpuFailed = true; return -2; }
+        }
+
+        private void ShowUsageLimit()
+        {
+            if (usage == null) return;
+            usage.Limit = EffectiveLimit();
+            bool lifted = defLimit < 100 && EffectiveLimit() >= 100;
+            lblUsageLimit.Text = defLimit >= 100 ? "" : lifted ? "no limit while away" : "limit " + defLimit + "%";
+            tips.SetToolTip(lblUsageLimit, defLimit >= 100 ? "" : lifted
+                ? "Nobody has used the mouse or keyboard for 5 minutes, so encodes run at full speed. The " + defLimit + "% limit comes back when you do."
+                : "Encodes use at most " + defLimit + "% of the CPU and GPU (Settings, Limit encoding). The white line on the bars marks it." + (defLimitAway ? " It is lifted after 5 minutes without mouse or keyboard." : ""));
+            usage.Invalidate();
+        }
+
+        // ---- the limit while encoding. CPU: Windows holds the script and everything it starts to the share of the
+        // processor (a job with a CPU rate cap). A GPU encode barely uses the CPU, so there the encode is paused for
+        // short moments instead: of every 200 ms it runs only the limit's share. The same is used for every step if
+        // the job can't be made.
+        private IntPtr limitJob = IntPtr.Zero;
+        private bool jobOk;
+        private volatile bool gpuStep;               // the step running is a GPU (NVENC / QSV) video encode
+        private volatile int limitNow = 100;
+        private volatile bool throttleRun;
+        private readonly object throttleLock = new object();
+        private readonly List<IntPtr> throttled = new List<IntPtr>();   // processes the pause cycle has suspended now
+
+        private void StartLimit(Process p)
+        {
+            limitNow = EffectiveLimit();
+            gpuStep = false;
+            jobOk = false;
+            try
+            {
+                limitJob = CreateJobObject(IntPtr.Zero, null);
+                if (limitJob != IntPtr.Zero && AssignProcessToJobObject(limitJob, p.Handle)) jobOk = SetCpuCap(limitNow);
+            }
+            catch { }
+            int root;
+            try { root = p.Id; } catch { return; }
+            throttleRun = true;
+            Thread t = new Thread(delegate() { ThrottleLoop(root); });
+            t.IsBackground = true;
+            t.Priority = ThreadPriority.AboveNormal;
+            t.Start();
+        }
+
+        private bool SetCpuCap(int pct)
+        {
+            if (limitJob == IntPtr.Zero) return false;
+            CpuRateInfo info = new CpuRateInfo();
+            if (pct < 100)
+            {
+                info.ControlFlags = 0x1 | 0x4;   // enable, hard cap
+                info.CpuRate = (uint)(pct * 100);
+            }
+            try { return SetInformationJobObject(limitJob, 15, ref info, Marshal.SizeOf(typeof(CpuRateInfo))); }   // JobObjectCpuRateControlInformation
+            catch { return false; }
+        }
+
+        // after Save in Settings: the new limit, also for the encode that is running
+        private void ApplyLimitNow()
+        {
+            limitNow = EffectiveLimit();
+            if (jobOk && !SetCpuCap(limitNow)) jobOk = false;
+            ShowUsageLimit();
+        }
+
+        private void ThrottleLoop(int root)
+        {
+            const int Period = 200;
+            List<IntPtr> handles = new List<IntPtr>();
+            int lastTree = 0;
+            try
+            {
+                HashSet<int> inJob = new HashSet<int>();
+                int lastJoin = 0;
+                while (throttleRun)
+                {
+                    // a tool started some other way can leave the job; every 2 s anything new is put in it
+                    if (jobOk && Environment.TickCount - lastJoin > 2000)
+                    {
+                        lock (throttleLock) { if (limitJob != IntPtr.Zero) JoinJob(root, inJob); }
+                        lastJoin = Environment.TickCount;
+                    }
+                    int l = limitNow;
+                    if (l >= 100 || !(gpuStep || !jobOk) || paused || cancelling) { Thread.Sleep(Period); continue; }
+                    int on = Period * l / 100;
+                    Thread.Sleep(on);
+                    lock (throttleLock)
+                    {
+                        if (!throttleRun || paused || cancelling) continue;
+                        if (handles.Count == 0 || Environment.TickCount - lastTree > 2000)
+                        {
+                            foreach (IntPtr h in handles) CloseHandle(h);
+                            handles.Clear();
+                            foreach (int pid in ProcessTree(root))
+                            {
+                                IntPtr h = OpenProcess(0x0800, false, pid);   // PROCESS_SUSPEND_RESUME
+                                if (h != IntPtr.Zero) handles.Add(h);
+                            }
+                            lastTree = Environment.TickCount;
+                        }
+                        foreach (IntPtr h in handles) if (NtSuspendProcess(h) == 0) throttled.Add(h);
+                    }
+                    Thread.Sleep(Period - on);
+                    ReleaseThrottle();
+                }
+            }
+            catch { }
+            finally
+            {
+                lock (throttleLock)
+                {
+                    ReleaseThrottle();
+                    foreach (IntPtr h in handles) CloseHandle(h);
+                }
+            }
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+
+        private void JoinJob(int root, HashSet<int> done)
+        {
+            foreach (int pid in ProcessTree(root))
+            {
+                if (done.Contains(pid)) continue;
+                IntPtr h = OpenProcess(0x1000 | 0x0100 | 0x0001, false, pid);   // query limited, set quota, terminate
+                if (h == IntPtr.Zero) continue;
+                try
+                {
+                    bool inside;
+                    if (IsProcessInJob(h, limitJob, out inside) && (inside || AssignProcessToJobObject(limitJob, h))) done.Add(pid);
+                }
+                finally { CloseHandle(h); }
+            }
+        }
+
+        private void ReleaseThrottle()
+        {
+            lock (throttleLock)
+            {
+                for (int i = throttled.Count - 1; i >= 0; i--) NtResumeProcess(throttled[i]);   // the script first, then what it started
+                throttled.Clear();
+            }
+        }
+
+        private void StopThrottle()
+        {
+            throttleRun = false;
+            ReleaseThrottle();
+        }
+
+        private void StopLimit()
+        {
+            StopThrottle();
+            lock (throttleLock) { if (limitJob != IntPtr.Zero) { CloseHandle(limitJob); limitJob = IntPtr.Zero; } }
+            jobOk = false;
+            gpuStep = false;
+        }
         // ------------------------------------------------------------------ dark / light theme
         private const string UiFontSemibold = "Segoe UI Semibold";
 
@@ -4349,6 +4679,48 @@ namespace EncodeMediaGui
             encHint.Margin = new Padding(0, S(4), 0, 0);
             c2.Controls.Add(encHint);
 
+            List<Control> limitBlock = new List<Control>();   // shown in the third column, after Log
+            limitBlock.Add(SectionLabel("Limit encoding"));
+            TableLayoutPanel lg = Grid(2, 1);
+            lg.AutoSize = true;
+            lg.Dock = DockStyle.Fill;
+            lg.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            lg.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            Label lUse = new Label();
+            lUse.Text = "Use at most";
+            lUse.Tag = "muted";
+            lUse.AutoSize = true;
+            lUse.Anchor = AnchorStyles.Left;
+            Label lLimit = new Label();
+            lLimit.AutoSize = true;
+            lLimit.Font = new Font(UiFontSemibold, 9.75f);
+            lLimit.Anchor = AnchorStyles.Right;
+            lg.Controls.Add(lUse, 0, 0);
+            lg.Controls.Add(lLimit, 1, 0);
+            limitBlock.Add(lg);
+            FlatSlider sLimit = new FlatSlider();
+            sLimit.Minimum = 50;
+            sLimit.Maximum = 100;
+            sLimit.Step = 5;
+            sLimit.Value = defLimit;
+            sLimit.Dock = DockStyle.Fill;
+            sLimit.Margin = new Padding(0);
+            MethodInvoker showLimit = delegate { lLimit.Text = sLimit.Value >= 100 ? "No limit" : sLimit.Value + "% of the PC"; };
+            showLimit();
+            sLimit.ValueChanged += delegate { showLimit(); };
+            limitBlock.Add(sLimit);
+            ToggleSwitch tAway = Toggle("Only while I'm using the PC");
+            tAway.Checked = defLimitAway;
+            tAway.Margin = new Padding(0, S(4), 0, 0);
+            limitBlock.Add(tAway);
+            Label limHint = new Label();
+            limHint.Text = "Keeps the PC usable while it encodes. A lower limit makes encodes slower: at 50% they take about twice as long. With the switch on, encodes run at full speed after 5 minutes without mouse or keyboard, and the limit comes back when you do. Applies right away, also to a running encode.";
+            limHint.Tag = "faint";
+            limHint.AutoSize = true;
+            limHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
+            limHint.Margin = new Padding(0, S(2), 0, 0);
+            limitBlock.Add(limHint);
+
             c2.Controls.Add(SectionLabel("Picture"));
             ToggleSwitch tCrop = Toggle("Remove black bars");
             tCrop.Checked = defCrop;
@@ -4470,6 +4842,7 @@ namespace EncodeMediaGui
             logHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
             logHint.Margin = new Padding(0, 0, 0, S(4));
             c3.Controls.Add(logHint);
+            foreach (Control lc in limitBlock) c3.Controls.Add(lc);
 
             FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.FlowDirection = FlowDirection.RightToLeft;
@@ -4527,6 +4900,8 @@ namespace EncodeMediaGui
                 defAlwaysLog = tLog.Checked;
                 defDeleteOldLogs = tOldLogs.Checked;
                 defCrop = tCrop.Checked;
+                defLimit = sLimit.Value;
+                defLimitAway = tAway.Checked;
                 defReplace = tReplace.Checked;
                 defRecycle = tRecycle.Checked;
                 defUpdateCheck = tUpd.Checked;
@@ -4563,6 +4938,7 @@ namespace EncodeMediaGui
             }
             SaveSettings();
             ApplyDefaults(false);
+            ApplyLimitNow();
             SetStatus("Settings saved. They apply to movies you add from now on, and every time the app starts.", false);
             DeleteOldLogs();
         }
@@ -4602,6 +4978,7 @@ namespace EncodeMediaGui
                 }
             }
             finally { syncingQuality = false; loadingSettings = wasLoading; }
+            ShowUsageLimit();
             if (defAlwaysLog) ShowLog(true);
         }
 
@@ -4674,6 +5051,8 @@ namespace EncodeMediaGui
                     else if (key == "DeleteOldLogs") defDeleteOldLogs = val == "1";
                     else if (key == "DefSubLang") { string l = NormalizeLang(val); defSubLang = l == null || l == "und" ? "" : l; }
                     else if (key == "RemoveBlackBars") defCrop = val != "0";
+                    else if (key == "UsageLimitAway") defLimitAway = val == "1";
+                    else if (key == "UsageLimit") { int lim; if (int.TryParse(val, out lim)) defLimit = Math.Max(50, Math.Min(100, (int)Math.Round(lim / 5.0) * 5)); }
                 }
                 // settings from before the Settings window: the last choices become the defaults
                 if (!haveDefaults)
@@ -4729,7 +5108,9 @@ namespace EncodeMediaGui
                     "CheckUpdates=" + (defUpdateCheck ? "1" : "0"),
                     "DeleteOldLogs=" + (defDeleteOldLogs ? "1" : "0"),
                     "RemoveBlackBars=" + (defCrop ? "1" : "0"),
-                    "DefSubLang=" + defSubLang
+                    "DefSubLang=" + defSubLang,
+                    "UsageLimit=" + defLimit,
+                    "UsageLimitAway=" + (defLimitAway ? "1" : "0")
                 };
                 File.WriteAllLines(file, lines, Encoding.UTF8);
             }
@@ -4745,6 +5126,7 @@ namespace EncodeMediaGui
         public Color Back, Card, Field, Hover, Border, Line, Text, Muted, Faint;
         public Color Accent, AccentHover, AccentSoft, AccentText, OnAccent, Track, Knob;
         public Color Running, Good, Bad, Warn;
+        public Color Caution;   // the usage bars from 70% to 90%
         public Color Sel, SrcBar, Keep;   // selected row, the original-size bar, the size after encoding
 
         public static readonly Palette Dark = new Palette
@@ -4770,6 +5152,7 @@ namespace EncodeMediaGui
             Good = Color.FromArgb(93, 199, 140),
             Bad = Color.FromArgb(240, 112, 112),
             Warn = Color.FromArgb(230, 162, 60),
+            Caution = Color.FromArgb(234, 196, 72),
             Sel = Color.FromArgb(35, 37, 47),
             SrcBar = Color.FromArgb(52, 56, 65),
             Keep = Color.FromArgb(169, 140, 255)
@@ -4797,6 +5180,7 @@ namespace EncodeMediaGui
             Good = Color.FromArgb(20, 135, 70),
             Bad = Color.FromArgb(200, 40, 40),
             Warn = Color.FromArgb(166, 106, 6),
+            Caution = Color.FromArgb(176, 128, 0),
             Sel = Color.FromArgb(234, 239, 252),
             SrcBar = Color.FromArgb(222, 225, 232),
             Keep = Color.FromArgb(37, 99, 235)
@@ -5287,6 +5671,162 @@ namespace EncodeMediaGui
     }
 
     // Thin rounded progress bar with a moving segment while the length is unknown.
+    // CPU, RAM and GPU of the whole PC as three labelled bars: purple below 70%, yellow up to 90%, red above.
+    // A white line on the CPU and GPU bars marks the limit from Settings.
+    internal sealed class UsageMeter : Control
+    {
+        private float cpu = -1, gpu = -1;
+        private double ramUsed, ramTotal;
+        public int Limit = 100;
+
+        public UsageMeter()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Height = Ui.S(3 * 20 + 2 * 7);
+        }
+
+        public void SetValues(float cpuPct, double used, double total, float gpuPct)
+        {
+            cpu = cpuPct;
+            ramUsed = used;
+            ramTotal = total;
+            gpu = gpuPct;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Palette p = Ui.P;
+            Graphics g = e.Graphics;
+            Color back = Parent != null ? Parent.BackColor : p.Card;
+            g.Clear(back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float ram = ramTotal > 0 ? (float)(ramUsed / ramTotal * 100) : -1;
+            Row(g, back, 0, "CPU", cpu, cpu < 0 ? "–" : Math.Round(cpu) + "%", true);
+            Row(g, back, 1, "RAM", ram, ramTotal > 0 ? ramUsed.ToString("0.0") + " / " + ramTotal.ToString("0") + " GB" : "–", false);
+            Row(g, back, 2, "GPU", gpu, gpu == -2 ? "n/a" : gpu < 0 ? "–" : Math.Round(gpu) + "%", true);
+        }
+
+        private void Row(Graphics g, Color back, int i, string name, float pct, string text, bool limitLine)
+        {
+            Palette p = Ui.P;
+            bool dark = p == Palette.Dark;
+            int h = Ui.S(20), rad = Ui.S(4);
+            Rectangle r = new Rectangle(0, i * (h + Ui.S(7)), Width - 1, h);
+            Ui.Fill(g, r, rad, Ui.Mix(p.Track, back, dark ? 0.55f : 0.6f));
+            Color c = pct > 90 ? p.Bad : pct >= 70 ? p.Caution : p.Accent;
+            if (pct > 0)
+            {
+                int w = (int)Math.Round(r.Width * Math.Min(100f, pct) / 100f);
+                using (GraphicsPath clip = Ui.Round(r, rad))
+                {
+                    g.SetClip(clip);
+                    using (SolidBrush b = new SolidBrush(Ui.Mix(c, back, dark ? 0.4f : 0.25f))) g.FillRectangle(b, r.X, r.Y, w, r.Height);
+                    int nameEnd = Ui.S(8) + TextRenderer.MeasureText(name, Font).Width + Ui.S(4);
+                    if (w >= nameEnd) using (SolidBrush b = new SolidBrush(c)) g.FillRectangle(b, r.X + w - Ui.S(2), r.Y, Ui.S(2), r.Height);
+                    g.ResetClip();
+                }
+            }
+            if (limitLine && Limit < 100)
+            {
+                int x = r.X + (int)Math.Round(r.Width * Limit / 100.0);
+                using (Pen pen = new Pen(Ui.Mix(p.Text, back, 0.8f), Math.Max(1f, Ui.S(2) * 0.75f))) g.DrawLine(pen, x, r.Y, x, r.Bottom);
+            }
+            Rectangle tr = new Rectangle(r.X + Ui.S(8), r.Y, r.Width - Ui.S(16), r.Height);
+            TextFormatFlags f = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            TextRenderer.DrawText(g, name, Font, tr, p.Text, f | TextFormatFlags.Left);
+            Color vc = pct >= 70 ? (dark ? Ui.Mix(c, Color.White, 0.6f) : Ui.Mix(c, Color.Black, 0.8f)) : p.Text;
+            TextRenderer.DrawText(g, text, Font, tr, vc, f | TextFormatFlags.Right);
+        }
+    }
+
+    // A slider in steps (the encoding limit in Settings): drag, click, or the arrow keys.
+    internal sealed class FlatSlider : Control
+    {
+        private int value = 100;
+        public int Minimum = 0, Maximum = 100, Step = 1;
+        public event EventHandler ValueChanged;
+
+        public FlatSlider()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            TabStop = true;
+            Height = Ui.S(30);
+            Cursor = Cursors.Hand;
+        }
+
+        public int Value
+        {
+            get { return value; }
+            set
+            {
+                int v = Minimum + (int)Math.Round((value - Minimum) / (double)Step) * Step;
+                v = Math.Max(Minimum, Math.Min(Maximum, v));
+                if (v == this.value) return;
+                this.value = v;
+                Invalidate();
+                if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+            }
+        }
+
+        private Rectangle TrackRect()
+        {
+            int k = Ui.S(18), th = Ui.S(4);
+            return new Rectangle(k / 2 + 1, (Height - th) / 2, Math.Max(1, Width - k - 2), th);
+        }
+
+        private void SetFromX(int x)
+        {
+            Rectangle t = TrackRect();
+            double f = Math.Max(0, Math.Min(1, (x - t.X) / (double)t.Width));
+            Value = Minimum + (int)Math.Round(f * (Maximum - Minimum));
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) { Focus(); if (e.Button == MouseButtons.Left) SetFromX(e.X); base.OnMouseDown(e); }
+        protected override void OnMouseMove(MouseEventArgs e) { if (e.Button == MouseButtons.Left) SetFromX(e.X); base.OnMouseMove(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override bool IsInputKey(Keys k)
+        {
+            return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(k);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Down) Value = value - Step;
+            else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Up) Value = value + Step;
+            else if (e.KeyCode == Keys.Home) Value = Minimum;
+            else if (e.KeyCode == Keys.End) Value = Maximum;
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Palette p = Ui.P;
+            Graphics g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : p.Card);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle t = TrackRect();
+            Ui.Fill(g, t, t.Height / 2, p.Track);
+            int x = t.X + (int)Math.Round(t.Width * (value - Minimum) / (double)Math.Max(1, Maximum - Minimum));
+            if (x > t.X) Ui.Fill(g, new Rectangle(t.X, t.Y, x - t.X, t.Height), t.Height / 2, p.Accent);
+            // a small tick for every step
+            using (SolidBrush b = new SolidBrush(Ui.Mix(p.Muted, p.Card, 0.5f)))
+                for (int v = Minimum; v <= Maximum; v += Step)
+                {
+                    int tx = t.X + (int)Math.Round(t.Width * (v - Minimum) / (double)Math.Max(1, Maximum - Minimum));
+                    g.FillRectangle(b, tx, t.Bottom + Ui.S(5), 1, Ui.S(3));
+                }
+            int k = Ui.S(18);
+            Rectangle knob = new Rectangle(x - k / 2, Height / 2 - k / 2 - Ui.S(1), k, k);
+            using (SolidBrush b = new SolidBrush(p.Accent)) g.FillEllipse(b, knob);
+            Rectangle inner = Rectangle.Inflate(knob, -Ui.S(5), -Ui.S(5));
+            using (SolidBrush b = new SolidBrush(p.OnAccent)) g.FillEllipse(b, inner);
+            if (Focused && ShowFocusCues)
+                using (Pen pen = new Pen(p.Accent, 1.5f)) g.DrawEllipse(pen, Rectangle.Inflate(knob, Ui.S(3), Ui.S(3)));
+        }
+    }
     internal sealed class SlimProgress : Control
     {
         private int value, maximum = 100, phase;
