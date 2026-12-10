@@ -9,10 +9,10 @@ Shrink your Plex movie library without losing what matters. cVa Encoder for Plex
 - **Predictable sizes:** quality presets aimed at a bitrate range, or a fixed average bitrate
 - **Your tracks only:** tick the audio and subtitle tracks to keep in each movie; audio can be copied or converted to E-AC-3 or AAC, and you can add your own subtitle files (.srt and others)
 - **Blu-ray and DVD:** encodes disc folders, discs in a drive and `.iso` images, picking the main title for you (or the one you choose)
-- **Clean files:** optionally removes tags, chapters, cover art and track names
+- **Clean files:** removes black bars (letterboxing) so they don't use bitrate, and optionally tags, chapters, cover art and track names
 - **Tidy library:** optionally replaces each original with its encoded file, sending the original to the Recycle Bin
 - **Safe by default:** every result is checked before an original is touched; deleting or replacing originals is off unless you turn it on, and the app checks for free space before each movie
-- **Hands-off:** queue more movies while it encodes, and let the PC sleep or shut down when everything is done
+- **Hands-off:** queue more movies while it encodes, or let a watch folder add them; the PC stays awake while encoding (pause any time), and can sleep or shut down when everything is done
 
 Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 
@@ -46,7 +46,7 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 - **Movies** (left): one row per movie, with a size bar and the size before and after. **Add files**, **Add folder**, the bin button (remove the selected movies) and **Clear** are above the list.
 - **Encode with** (right): quality, resolution, encoder, what to remove from the files, what to do with the originals, and where to save.
 - **Audio of ... and Subtitles** (below the list): the tracks of the selected movie.
-- **Bottom:** the progress, *When done*, **Cancel** and **Encode N movies**.
+- **Bottom:** the progress, *When done*, **Pause**, **Cancel** and **Encode N movies**.
 
 ### Step by step
 
@@ -58,7 +58,7 @@ Not affiliated with Plex, Inc. "Plex" is used only to say what the app is for.
 4. **Pick a quality** under *Encode with*: *Low*, *Medium*, *High*, *Very high*, or *kbps* to type an average bitrate (see the table below). The line above the choices shows the range and which movies it applies to. With no movie selected, the choice applies to every movie. With movies selected, it applies only to those, so each movie can have its own quality.
 5. **Pick a resolution:** 1080p or 720p. Like the quality, it applies to the selected movies, or to all of them when none is selected; each movie's row shows its quality and resolution. Larger pictures are scaled down; smaller ones are never scaled up.
 6. **Leave the encoder on Auto** unless you have a reason not to (see [Other options](#other-options)).
-7. Click **Encode N movies** (bottom right). The running movie shows its step and a progress line in its row, and the bottom of the window shows the speed and time left. You can cancel at any time.
+7. Click **Encode N movies** (bottom right). The running movie shows its step and a progress line in its row, and the bottom of the window shows the speed and time left. While it encodes, Windows doesn't go to sleep by itself (the screen can still turn off). **Pause** stops the encode where it is, for example while you play a game, and **Resume** carries on; while paused the PC can sleep again. You can cancel at any time, paused or not.
 
 **Sizes:** the big line at the top adds up your movies, for example *75.7 GB in 3 movies, about 19 GB after encoding*. Each movie's row shows its size as a bar: the whole bar is the original, the filled part the size after encoding, and the numbers on the right are the original (struck through) and the new size. Before encoding, the new size is an estimate from the quality and the film's length (plus the audio you keep); after a movie is done, its real size is shown. During a run, the top line counts what you've saved so far.
 
@@ -88,7 +88,8 @@ Before each movie, the presets spend 1-2 minutes encoding short samples. This fi
 
 ### Other options
 
-- **Encoder:** *Auto* (NVIDIA if it works, else Intel Quick Sync, else the CPU), *NVIDIA*, *Intel* or *CPU*. One encoder is used for the whole run. *CPU* uses x265 (10-bit) and works on any PC, but is many times slower than a graphics card: a 2-hour film can take several hours. If the chosen graphics encoder can't be started on the PC, the run stops with a message; choose *Auto* then. A single encode can't be split between the CPU and the graphics card.
+- **Black bars:** before each movie the app looks for black bars above and below (or beside) the picture at 6 points in the film, and cuts them away, so a 2.39:1 film becomes for example 1920x800 instead of 1920x1080. Only what is black at all 6 points is cut, so a film whose picture changes shape (IMAX scenes) keeps its full picture. Plex plays both the same way. Switch it off in Settings (*Remove black bars*).
+- **Encoder:** *Auto* (NVENC if it works, else QSV, else the CPU), *NVENC* (NVIDIA graphics), *QSV* (Intel Quick Sync Video) or *CPU*. One encoder is used for the whole run. *CPU* uses x265 (10-bit) and works on any PC, but is many times slower than a graphics card: a 2-hour film can take several hours. If the chosen graphics encoder can't be started on the PC, the run stops with a message; choose *Auto* then. A single encode can't be split between the CPU and the graphics card.
 - **Remove** (in *Encode with*): tags, chapters, cover art (and other attachments) and track names are left out of the encoded files. All are on by default; switch off what you want to keep.
 - **Originals: Delete** (delete the source files): removes each original, but only after its encoded file has been checked to be complete. Originals go to the **Recycle Bin** (a Settings choice, on by default). Where the Recycle Bin can't take a file (network or USB drives, a Recycle Bin that is switched off or too small for the file), the original is kept instead. With the Settings choice off, originals are deleted permanently. It turns itself off again after every run. During a run you can switch it on or off for the movies you add to the queue: whatever it is set to when you press **Add to queue** is used for those movies (they show "delete source"); the running encode keeps the choice it started with. While it is on, a line under it says whether originals go to the Recycle Bin or are deleted permanently. **Keep a backup** until you're happy with the results.
 - **Originals: Replace** (replace the original files): once a movie's encode has been checked (its video is the same length as the original's), the new `.mkv` is saved where the original is, and the original is removed (to the Recycle Bin, as for *Delete*). For example, `Movies\Film.mp4` becomes `Movies\Film.mkv`, and `Movies\Film.mkv` is swapped for the new one. Switching it on also switches on *Delete*. If the check fails, the original is kept and the result goes to the output folder instead. Like *Delete*, it is reset after each run (to your Settings choice), and during a run it applies to the movies you add to the queue (they show "replace original").
@@ -102,12 +103,15 @@ Before each movie, the presets spend 1-2 minutes encoding short samples. This fi
 - **Tracks of new movies:** tick all audio tracks and/or all subtitle tracks automatically when a movie is added (otherwise nothing is ticked).
 - **Audio of new movies:** *Copy* (passthrough, the default), *E-AC-3* (converts every track that isn't already E-AC-3 or AC-3) or *AAC* (converts every track that isn't already AAC). You can still change each track in the main window.
 - **Quality** and **Resolution** for new movies (including an average bitrate in kbps), and the **Encoder** the app starts with.
+- **Remove black bars** (on by default): crops letterboxing, see *Black bars* above.
 - **Keep from the original:** tags, chapters, cover art and attachments, track names. Ticked items are kept; the rest are removed.
 - **Save to:** the default output folder. Leave it empty to start with the folder you used last.
+- **Watch folder:** switch on **Add new movies from a folder** and choose the folder. While the app is open, movies copied into it (or its subfolders, including Blu-ray and DVD folders) are added to the list by themselves once the copy has finished, with the defaults above. Movies that are already in the Save to folder, or that were added from the watch folder before (also ones you removed from the list), are skipped. Nothing is encoded until you press **Encode**.
 - **Replace the original files:** start with *Replace the original files* (and so *Delete the source files*) ticked.
 - **Send removed originals to the Recycle Bin** (on by default): used by *Delete* and *Replace*. Off = deleted permanently.
 - **Updates:** **Check now**, or switch on *Check for updates when the app starts*. It only asks github.com for the latest version number; nothing is downloaded or installed by itself. When a newer version exists, a button at the top right opens its download page. Off by default.
 - **Always show the log:** opens the log window at start-up and whenever an encode starts.
+- **Delete logs older than 30 days** (off by default): when the app starts, the logs of single movies that are older than 30 days are deleted. The summary (`encode_summary.csv`) is always kept.
 
 Changes you make in the main window apply until you close the app; the next start uses your Settings again.
 
@@ -122,7 +126,7 @@ Changes you make in the main window apply until you close the app; the next star
 **A movie failed.** The log window opens by itself. For full details, click **Logs** (top right). It opens `%LOCALAPPDATA%\EncodeMedia\Logs`, which has one log per movie plus `encode_summary.csv`. Common causes:
 - MKVToolNix isn't installed.
 - The graphics driver is outdated. Update it from NVIDIA or Intel.
-- *NVIDIA* or *Intel* is chosen as the encoder, but that one isn't available on this PC. Choose *Auto*.
+- *NVENC* or *QSV* is chosen as the encoder, but that one isn't available on this PC. Choose *Auto*.
 - The output drive is full.
 
 **A movie was skipped.** An encoded file with the same name already exists in the output folder (or, with *Replace the original files*, next to the original). Nothing is overwritten, so move or delete the old one first.
@@ -131,7 +135,7 @@ Changes you make in the main window apply until you close the app; the next star
 
 **A Blu-ray or DVD failed at "Copying the title".** The disc is most likely copy-protected. Use a decrypted backup of it.
 
-**The CPU encoder is very slow.** That's normal: x265 on the CPU is many times slower than a graphics card. Use *Auto*, *NVIDIA* or *Intel* if the PC has one of them.
+**The CPU encoder is very slow.** That's normal: x265 on the CPU is many times slower than a graphics card. Use *Auto*, *NVENC* (NVIDIA) or *QSV* (Intel) if the PC has one of them.
 
 **The Blu-ray encoded the wrong title** (for example a short bonus feature). Select the disc, click **Change title**, and pick the longer one. The main title is the longest playlist, so a disc with a longer extended cut picks that.
 

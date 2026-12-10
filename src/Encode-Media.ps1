@@ -61,6 +61,8 @@
     Auto (default): NVIDIA NVENC if it works, else Intel Quick Sync, else the CPU. NVENC, QSV or CPU: only that one.
     CPU = x265 (software, preset medium): works on any PC, but is many times slower than a graphics card.
 
+.PARAMETER NoCrop
+    Keep black bars. By default bars found at every one of 6 points in the film are cropped away.
 .PARAMETER RecycleSource
     Deleted sources go to the Recycle Bin instead of being deleted permanently. Where the Recycle Bin can't take a file
     (network or removable drives, Recycle Bin off or too small) the source is kept.
@@ -117,6 +119,7 @@ param(
     [switch]$KeepChapters,
     [switch]$KeepCover,
     [switch]$KeepTrackNames,
+    [switch]$NoCrop,
     [ValidateSet('Copy', 'Eac3', 'Aac')][string]$AudioMode = 'Copy',
     [string]$AudioTracks = '',
     [switch]$ListAudio,
@@ -328,11 +331,15 @@ function Stop-FfReport {
 function Invoke-Native {
     param([string]$Exe, [string[]]$ArgList, [double]$Duration = 0)
     $ErrorActionPreference = 'Continue'
-    $p = @{ OutSec = 0.0; Speed = 0.0; Fps = '' }
+    $p = @{ OutSec = 0.0; Speed = 0.0; Fps = ''; Frame = 0.0 }
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    # ffmpeg's speed and fps are averages since it started, so after a pause (the app can suspend the encode) they
+    # stay low for a long time. Speed, fps and time left are worked out from the last 30 seconds instead.
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $recent = New-Object System.Collections.Generic.List[double[]]
     & $Exe @ArgList 2>&1 | ForEach-Object {
         $line = "$_"
-        if ($line -match '^(out_time_us|out_time_ms|speed|fps|progress)=\s*(.*)$') {
+        if ($line -match '^(out_time_us|out_time_ms|speed|fps|frame|progress)=\s*(.*)$') {
             $k = $Matches[1]; $v = $Matches[2].Trim()
             $n = 0.0
             if ($k -eq 'out_time_us' -or $k -eq 'out_time_ms') {
@@ -343,13 +350,25 @@ function Invoke-Native {
                 if ([double]::TryParse($v.TrimEnd('x'), [System.Globalization.NumberStyles]::Float, $inv, [ref]$n)) { $p.Speed = $n }
             }
             elseif ($k -eq 'fps') { $p.Fps = $v }
+            elseif ($k -eq 'frame') { if ([double]::TryParse($v, [System.Globalization.NumberStyles]::Float, $inv, [ref]$n)) { $p.Frame = $n } }
             elseif ($k -eq 'progress') {
+                $now = $clock.Elapsed.TotalSeconds
+                # a gap of more than 5 s between reports (ffmpeg sends one every 0.5 s) means the encode was paused
+                if ($recent.Count -gt 0 -and $now - $recent[$recent.Count - 1][0] -gt 5) { $recent.Clear() }
+                $recent.Add([double[]]@($now, $p.OutSec, $p.Frame))
+                while ($recent.Count -gt 2 -and $now - $recent[1][0] -ge 30) { $recent.RemoveAt(0) }
+                $speed = $p.Speed; $fps = $p.Fps
+                $span = $now - $recent[0][0]
+                if ($span -ge 5) {
+                    $speed = ($p.OutSec - $recent[0][1]) / $span
+                    if ($p.Frame -gt 0) { $fps = (($p.Frame - $recent[0][2]) / $span).ToString('0.0', $inv) }
+                }
                 $pct = -1.0
                 $parts = @()
                 if ($Duration -gt 0) { $pct = [math]::Min(100.0, [math]::Max(0.0, $p.OutSec * 100.0 / $Duration)) }
-                if ($p.Speed -gt 0) { $parts += ('{0}x' -f $p.Speed.ToString('0.00', $inv)) }
-                if ($p.Fps -and $p.Fps -ne '0.00' -and $p.Fps -ne '0') { $parts += "$($p.Fps) fps" }
-                if ($Duration -gt 0 -and $p.Speed -gt 0) { $parts += ((Format-Clock (($Duration - $p.OutSec) / $p.Speed)) + ' left') }
+                if ($speed -gt 0) { $parts += ('{0}x' -f $speed.ToString('0.00', $inv)) }
+                if ($fps -and $fps -ne '0.00' -and $fps -ne '0' -and $fps -ne '0.0') { $parts += "$fps fps" }
+                if ($Duration -gt 0 -and $speed -gt 0) { $parts += ((Format-Clock (($Duration - $p.OutSec) / $speed)) + ' left') }
                 if ($v -eq 'end') { $pct = 100.0 }
                 Send-Progress $pct ($parts -join '  |  ')
             }
@@ -357,7 +376,7 @@ function Invoke-Native {
         elseif ($line -match '^#GUI#progress (\d+)%') {
             Send-Progress ([double]$Matches[1]) ''
         }
-        elseif ($line -match '^(frame|bitrate|total_size|out_time|dup_frames|drop_frames|stream_\d+_\d+_q)=') {
+        elseif ($line -match '^(bitrate|total_size|out_time|dup_frames|drop_frames|stream_\d+_\d+_q)=') {
             # other ffmpeg -progress keys: not shown
         }
         elseif ($line.Trim()) {
@@ -462,25 +481,63 @@ function Get-SourceInfo {
     }
 }
 
-# Builds the filter strings for both encoders: deinterlace if needed, scale down to fit MaxWidth x MaxHeight
-# (keeping the shape), never upscale.
+# Black bars: cropdetect on the key frames of 6 stretches of the film. The picture kept is everything that wasn't
+# black in at least one of them, so a film whose picture changes shape (IMAX scenes) is never cut into. Bars that
+# add up to less than 1% of the height (or width) are left alone. Returns $null (nothing to crop) or W, H, X, Y.
+function Find-Crop {
+    param([string]$InFile, $Info)
+    if ($NoCrop -or $Info.Duration -lt 120 -or $Info.Width -le 0 -or $Info.Height -le 0) { return $null }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $x1 = $Info.Width; $y1 = $Info.Height; $x2 = 0; $y2 = 0; $found = 0
+    for ($i = 0; $i -lt 6; $i++) {
+        Send-Progress (100.0 * $i / 6) ''
+        $at = ($Info.Duration * (0.1 + 0.16 * $i)).ToString('0.000', $inv)
+        $ffArgs = @('-hide_banner', '-nostats', '-loglevel', 'info', '-skip_frame', 'nokey', '-ss', $at, '-i', $InFile,
+                    '-map', '0:v:0', '-t', '90', '-vf', 'cropdetect=limit=0.1:round=2:reset=0', '-an', '-sn', '-dn', '-f', 'null', '-')
+        $ErrorActionPreference = 'Continue'
+        $last = & $FFmpeg @ffArgs 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match 'crop=(\d+):(\d+):(\d+):(\d+)' } | Select-Object -Last 1
+        $ErrorActionPreference = 'Stop'
+        if ($last -and $last -match 'crop=(\d+):(\d+):(\d+):(\d+)') {
+            $cw = [int]$Matches[1]; $ch = [int]$Matches[2]; $cx = [int]$Matches[3]; $cy = [int]$Matches[4]
+            if ($cw -le 0 -or $ch -le 0) { continue }
+            $found++
+            $x1 = [math]::Min($x1, $cx); $y1 = [math]::Min($y1, $cy)
+            $x2 = [math]::Max($x2, $cx + $cw); $y2 = [math]::Max($y2, $cy + $ch)
+        }
+    }
+    if ($found -lt 3) { return $null }   # mostly black or unreadable: don't guess
+    $top = $y1 - ($y1 % 2); $bottom = $Info.Height - $y2; $bottom = $bottom - ($bottom % 2)
+    $left = $x1 - ($x1 % 2); $right = $Info.Width - $x2; $right = $right - ($right % 2)
+    if (($top + $bottom) -lt $Info.Height * 0.01) { $top = 0; $bottom = 0 }
+    if (($left + $right) -lt $Info.Width * 0.01) { $left = 0; $right = 0 }
+    $w = $Info.Width - $left - $right; $h = $Info.Height - $top - $bottom
+    if (($top + $bottom + $left + $right) -eq 0 -or $w -lt $Info.Width / 2 -or $h -lt $Info.Height / 2) { return $null }
+    return [pscustomobject]@{ W = $w; H = $h; X = $left; Y = $top; Top = $top; Bottom = $bottom; Left = $left; Right = $right }
+}
+
+# Builds the filter strings for both encoders: deinterlace if needed, crop black bars ($Crop from Find-Crop), scale
+# down to fit MaxWidth x MaxHeight (keeping the shape), never upscale.
 function Get-FilterPlan {
-    param($Info)
+    param($Info, $Crop = $null)
     $scaledTo = ''
     $w = 0
     $h = 0
-    $doScale = ($Info.Width -gt $MaxWidth -or $Info.Height -gt $MaxHeight)
+    $srcW = $Info.Width; $srcH = $Info.Height
+    if ($Crop) { $srcW = $Crop.W; $srcH = $Crop.H }
+    $doScale = ($srcW -gt $MaxWidth -or $srcH -gt $MaxHeight)
     if ($doScale) {
-        $f = [math]::Min($MaxWidth / $Info.Width, $MaxHeight / $Info.Height)
-        $w = [int][math]::Floor($Info.Width * $f); $w = $w - ($w % 2)
-        $h = [int][math]::Floor($Info.Height * $f); $h = $h - ($h % 2)
+        $f = [math]::Min($MaxWidth / $srcW, $MaxHeight / $srcH)
+        $w = [int][math]::Floor($srcW * $f); $w = $w - ($w % 2)
+        $h = [int][math]::Floor($srcH * $f); $h = $h - ($h % 2)
         $scaledTo = "${w}x${h}"
     }
 
-    # Intel QSV: one vpp_qsv filter
+    # Intel QSV: one vpp_qsv filter (crop, deinterlace and scale in one pass on the GPU)
     $vppArgs = @()
     if ($Info.Interlaced) { $vppArgs += 'deinterlace=2' }
+    if ($Crop) { $vppArgs += "cw=$($Crop.W)"; $vppArgs += "ch=$($Crop.H)"; $vppArgs += "cx=$($Crop.X)"; $vppArgs += "cy=$($Crop.Y)" }
     if ($doScale) { $vppArgs += "w=${w}"; $vppArgs += "h=${h}" }
+    elseif ($Crop) { $vppArgs += "w=$($Crop.W)"; $vppArgs += "h=$($Crop.H)" }
     $qsvVf8 = $null
     if ($vppArgs.Count -gt 0) { $qsvVf8 = 'vpp_qsv=' + ($vppArgs -join ':') }
 
@@ -488,6 +545,7 @@ function Get-FilterPlan {
     $cudaPre = ''
     $swPre = ''
     if ($Info.Interlaced) { $cudaPre = 'yadif_cuda=mode=0,'; $swPre = 'yadif=mode=0,' }
+    if ($Crop) { $swPre += "crop=w=$($Crop.W):h=$($Crop.H):x=$($Crop.X):y=$($Crop.Y)," }   # the CUDA filters can't crop: see Get-EncodeAttempts
     $cudaScale = ''
     $swScale = ''
     if ($doScale) {
@@ -497,6 +555,7 @@ function Get-FilterPlan {
 
     return [pscustomobject]@{
         ScaledTo = $scaledTo
+        Crop     = $Crop
         QsvVf10  = 'vpp_qsv=' + ((@($vppArgs) + 'format=p010le') -join ':')
         QsvVf8   = $qsvVf8
         NvVfCuda = "${cudaPre}scale_cuda=${cudaScale}format=p010le:interp_algo=lanczos"
@@ -1197,7 +1256,13 @@ function Get-EncodeAttempts {
         }
         $pfx = ''
         if ($Mode -eq 'dv') { $pfx = '4/7 ' }
-        $list += @{ Label = "${pfx}Encoding video (NVIDIA NVENC, 10-bit)"; Pre = @('-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'); Vf = $Plan.NvVfCuda; Enc = $full; Tags = $Tags }
+        if ($Plan.Crop) {
+            # cropping: decoded on the GPU, cropped and scaled on the CPU (scale_cuda can't crop), encoded on the GPU
+            $list += @{ Label = "${pfx}Encoding video (NVIDIA NVENC, 10-bit)"; Pre = @('-hwaccel', 'cuda'); Vf = $Plan.NvVfSw; Enc = $full; Tags = $Tags }
+        }
+        else {
+            $list += @{ Label = "${pfx}Encoding video (NVIDIA NVENC, 10-bit)"; Pre = @('-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'); Vf = $Plan.NvVfCuda; Enc = $full; Tags = $Tags }
+        }
         $list += @{ Label = "${pfx}Encoding video (NVENC, retry with software decoding)"; Pre = @(); Vf = $Plan.NvVfSw; Enc = $full; Tags = $Tags }
         $list += @{ Label = "${pfx}Encoding video (NVENC, retry with basic settings)"; Pre = @(); Vf = $Plan.NvVfSw; Enc = $safe; Tags = $Tags }
     }
@@ -1553,6 +1618,8 @@ function Invoke-DvPipeline {
         # Profile 7 (UHD Blu-ray, dual layer) cannot go into a single-layer file as it is: dovi_tool mode 2 converts its
         # RPU to profile 8.1, whose base layer is HDR10 - exactly what the re-encoded video is.
         $rpuArgs = @('extract-rpu', '-i', $src, '-o', $rpu)
+        # black bars cropped away: the RPU's letterbox (active area) offsets are set to 0 to match
+        if ($script:CropUsed) { $rpuArgs = @('--crop') + $rpuArgs }
         if ($Info.DvProfile -eq '7') {
             $rpuArgs = @('-m', '2') + $rpuArgs
             Write-Info 'Dolby Vision profile 7 source: converting the RPU to profile 8.1.'
@@ -1923,8 +1990,20 @@ function Invoke-EncodeFile {
     foreach ($es in $extSubs) { Write-Info ("Subtitle file to add: {0}, {1}{2}" -f $es.Path, $es.Lang, $(if ($es.Forced) { ', forced' } else { '' })) }
     if ($extSubs.Count -gt 0) { $Ctx.Subtitles = "$($Ctx.Subtitles), $($extSubs.Count) file(s) added" }
 
-    $plan = Get-FilterPlan $info
+    $crop = $null
+    if (-not $NoCrop) {
+        Set-Step 'Looking for black bars'
+        $crop = Find-Crop $inFile $info
+        if ($crop) {
+            Write-Info ("Black bars: cropping {0}x{1} to {2}x{3} (top {4}, bottom {5}, left {6}, right {7})." -f $info.Width, $info.Height, $crop.W, $crop.H, $crop.Top, $crop.Bottom, $crop.Left, $crop.Right)
+            $Ctx.Notes += "Cropped to $($crop.W)x$($crop.H); "
+        }
+        else { Write-Info 'No black bars to crop.' }
+    }
+    $script:CropUsed = [bool]$crop
+    $plan = Get-FilterPlan $info $crop
     if ($plan.ScaledTo) { Write-Info "Downscaling to $($plan.ScaledTo)"; $Ctx.OutputRes = $plan.ScaledTo }
+    elseif ($crop)      { Write-Info 'No scaling needed.'; $Ctx.OutputRes = "$($crop.W)x$($crop.H)" }
     else                { Write-Info 'No scaling needed.'; $Ctx.OutputRes = $Ctx.Resolution }
     if ($info.Interlaced) { Write-Info 'Interlaced source, deinterlacing enabled.' }
 

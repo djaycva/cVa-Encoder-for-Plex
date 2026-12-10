@@ -81,7 +81,7 @@ namespace EncodeMediaGui
         private ChoiceList cmbWhenDone, cmbEncoder;
         // the encoder handed to Encode-Media.ps1 (-Encoder), in the order of the selector
         private static readonly string[] EncoderKeys = { "Auto", "NVENC", "QSV", "CPU" };
-        private static readonly string[] EncoderNames = { "Auto", "NVIDIA", "Intel", "CPU" };
+        private static readonly string[] EncoderNames = { "Auto", "NVENC", "QSV", "CPU" };   // NVIDIA NVENC, Intel Quick Sync Video, x265 on the CPU
         private int defEncoder;
         // audio output of a track: 0 = copy (passthrough), 1 = E-AC-3, 2 = AAC
         private static readonly string[] AudioOutNames = { "Copy", "E-AC-3", "AAC" };
@@ -134,7 +134,7 @@ namespace EncodeMediaGui
         private Label lblNow, lblStep, lblPct, lblDetail;
         private SlimProgress pbFile;
         private TextBox txtLog;
-        private FlatBtn btnCancel, btnLogs;
+        private FlatBtn btnCancel, btnLogs, btnPause;
         private bool cancelling;
         private string currentPath, currentJobDir, lastError;
         private int runTotal, cntOk, cntSkip, cntFail;
@@ -168,7 +168,7 @@ namespace EncodeMediaGui
             LoadSettings();
             ApplyTheme(chkDark.Checked);
             Load += delegate { ApplyNativeTheme(); };   // title bar, scroll bars and list headers need window handles
-            Shown += delegate { if (defUpdateCheck) CheckForUpdates(false); };
+            Shown += delegate { if (defUpdateCheck) CheckForUpdates(false); StartWatching(); DeleteOldLogs(); };
             UpdateTotals();
 
             string script = ScriptPath();
@@ -709,11 +709,11 @@ namespace EncodeMediaGui
             {
                 if (loadingSettings) return;
                 int e = cmbEncoder.SelectedIndex;
-                if (e == 3) SetStatus("CPU: works on any PC, but is many times slower than a graphics card (a film can take several hours) and keeps the CPU busy.", false);
-                else if (e == 0) SetStatus("Auto: NVIDIA if it works, else Intel Quick Sync, else the CPU.", false);
+                if (e == 3) SetStatus("CPU (x265): works on any PC, but is many times slower than a graphics card (a film can take several hours) and keeps the CPU busy.", false);
+                else if (e == 0) SetStatus("Auto: NVENC (NVIDIA) if it works, else QSV (Intel Quick Sync), else the CPU (x265).", false);
                 else SetStatus("Encoder: " + EncoderNames[e] + " for the next run. If it can't be started on this PC, the run stops with a message (choose Auto then).", false);
             };
-            tips.SetToolTip(cmbEncoder, "Auto: NVIDIA NVENC if it works, else Intel Quick Sync, else the CPU. NVIDIA / Intel: that graphics encoder only. CPU: x265, slowest but works anywhere. Used for the whole run.");
+            tips.SetToolTip(cmbEncoder, "Auto: NVENC if it works, else QSV, else the CPU. NVENC: NVIDIA graphics (hevc_nvenc). QSV: Intel Quick Sync Video (hevc_qsv). CPU: x265 (libx265), slowest but works anywhere. Used for the whole run.");
             PaneRow(g, KeyLabel("Encoder"), cmbEncoder, S(10));
 
             chkTags = Toggle("Tags");
@@ -890,6 +890,13 @@ namespace EncodeMediaGui
                         " after a 60-second countdown you can cancel. This is used once, then goes back to Nothing.", false);
             };
             tips.SetToolTip(cmbWhenDone, "After the whole queue (including movies added to it) has finished: put the PC to sleep or shut it down, after a 60-second countdown you can cancel. Not after a cancelled run.");
+            btnPause = Btn("Resume", Glyph.Pause, BtnKind.Secondary);
+            btnPause.Size = new Size(Math.Max(btnPause.Width, S(104)), S(40));
+            btnPause.Text = "Pause";
+            btnPause.Enabled = false;
+            btnPause.Margin = new Padding(0, 0, S(8), 0);
+            btnPause.Click += delegate { TogglePause(); };
+            tips.SetToolTip(btnPause, "Stop the encode where it is and carry on later (the PC can sleep while paused)");
             btnCancel = Btn("Cancel", Glyph.Stop, BtnKind.Secondary);
             btnCancel.Size = new Size(Math.Max(btnCancel.Width, S(104)), S(40));
             btnCancel.Enabled = false;
@@ -899,8 +906,11 @@ namespace EncodeMediaGui
             btnStart.Margin = new Padding(S(8), 0, 0, 0);
             btnStart.Click += delegate { if (IsRunning()) AddToQueue(); else StartEncoding(); };
             btnCancel.Click += delegate { CancelEncoding(); };
+            // in a narrow window the label goes, so the progress text keeps its room (the choice has a tooltip)
+            footer.Resize += delegate { wd.Visible = footer.Width >= S(1100); };
             buttons.Controls.Add(wd);
             buttons.Controls.Add(cmbWhenDone);
+            buttons.Controls.Add(btnPause);
             buttons.Controls.Add(btnCancel);
             buttons.Controls.Add(btnStart);
             g.Controls.Add(buttons, 1, 0);
@@ -1612,6 +1622,227 @@ namespace EncodeMediaGui
             if (dropped != null) AddPaths(dropped);
         }
 
+        // ------------------------------------------------------------------ watch folder
+        // Every WatchSeconds the folder (and its subfolders) is listed on a background thread. A movie is added once its
+        // size hasn't changed since the last look and it isn't open for writing any more (so a copy has finished).
+        // Movies added from the folder are remembered (watch-folder-added.txt, path and size), so one removed from the
+        // list or already encoded isn't added again, also after a restart.
+        private const int WatchSeconds = 10;
+        private System.Windows.Forms.Timer watchTimer;
+        private bool watchScanning, watchErrorShown, watchSeenLoaded;
+        private readonly Dictionary<string, long> watchSizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);   // size at the last look
+        private readonly Dictionary<string, long> watchSeen = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);    // added before (-1: any size)
+
+        private sealed class WatchItem
+        {
+            public string Path;
+            public long Size;
+            public bool Free;     // not open for writing by another program
+        }
+
+        private static string WatchSeenFile()
+        {
+            string root = Environment.GetEnvironmentVariable("ENCODEMEDIA_DATA");   // testing: keeps test data apart
+            if (string.IsNullOrEmpty(root)) root = Path.GetDirectoryName(SettingsFile());
+            return Path.Combine(root, "watch-folder-added.txt");
+        }
+
+        private void LoadWatchSeen()
+        {
+            if (watchSeenLoaded) return;
+            watchSeenLoaded = true;
+            try
+            {
+                string file = WatchSeenFile();
+                if (!File.Exists(file)) return;
+                foreach (string line in File.ReadAllLines(file, Encoding.UTF8))
+                {
+                    int bar = line.IndexOf('|');
+                    long size;
+                    if (bar > 0 && long.TryParse(line.Substring(0, bar), out size)) watchSeen[line.Substring(bar + 1)] = size;
+                }
+            }
+            catch { }
+        }
+
+        private void RememberWatched(string path, long size)
+        {
+            long had;
+            if (watchSeen.TryGetValue(path, out had) && had == size) return;
+            watchSeen[path] = size;
+            try
+            {
+                string file = WatchSeenFile();
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.AppendAllText(file, size + "|" + path + Environment.NewLine, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private bool InWatchFolder(string path)
+        {
+            if (!defWatchOn || defWatchDir.Length == 0) return false;
+            string root = defWatchDir.TrimEnd('\\') + "\\";
+            return path.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // A movie from the watch folder was encoded: neither it nor the file that replaced it is added again.
+        private void RememberEncoded(string src)
+        {
+            if (!InWatchFolder(src)) return;
+            long size;
+            RememberWatched(src, fileSize.TryGetValue(src, out size) ? size : -1);
+            try { RememberWatched(Path.Combine(Path.GetDirectoryName(src.TrimEnd('\\')), OutBase(src) + ".mkv"), -1); } catch { }
+        }
+
+        // Turns the watch on or off after the settings were loaded or saved.
+        private void StartWatching()
+        {
+            if (watchTimer == null)
+            {
+                watchTimer = new System.Windows.Forms.Timer();
+                watchTimer.Interval = WatchSeconds * 1000;
+                watchTimer.Tick += delegate { ScanWatchFolder(); };
+            }
+            watchSizes.Clear();
+            watchErrorShown = false;
+            bool on = defWatchOn && defWatchDir.Length > 0;
+            watchTimer.Enabled = on;
+            if (on)
+            {
+                LoadWatchSeen();
+                ScanWatchFolder();
+            }
+        }
+
+        private void ScanWatchFolder()
+        {
+            if (watchScanning || !defWatchOn || defWatchDir.Length == 0 || IsDisposed) return;
+            string dir = defWatchDir;
+            string outDir = txtOut.Text.Trim().Trim(new char[] { '"' });
+            HashSet<string> skip = new HashSet<string>(known.Keys, StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, long> seen = new Dictionary<string, long>(watchSeen, StringComparer.OrdinalIgnoreCase);
+            watchScanning = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<WatchItem> found = new List<WatchItem>();
+                string error = null;
+                try
+                {
+                    if (!Directory.Exists(dir)) error = "the folder " + dir + " can't be found.";
+                    else WalkWatch(dir, outDir, skip, seen, found, 0);
+                }
+                catch (Exception ex) { error = ex.Message; }
+                try { BeginInvoke((MethodInvoker)delegate { watchScanning = false; OnWatchScanned(dir, outDir, found, error); }); }
+                catch { watchScanning = false; }
+            });
+        }
+
+        private static void WalkWatch(string dir, string outDir, HashSet<string> skip, Dictionary<string, long> seen, List<WatchItem> found, int depth)
+        {
+            if (depth > 0)
+            {
+                string name = Path.GetFileName(dir.TrimEnd('\\'));
+                if (string.Equals(name, "EncodeMedia-Temp", StringComparison.OrdinalIgnoreCase) || name.StartsWith("$") || name.StartsWith(".")
+                    || string.Equals(name, "System Volume Information", StringComparison.OrdinalIgnoreCase)) return;
+                if (outDir.Length > 0 && string.Equals(dir.TrimEnd('\\'), outDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;
+                try { if ((new DirectoryInfo(dir).Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) return; }
+                catch { return; }
+                if (Directory.Exists(Path.Combine(dir, Path.Combine("BDMV", "STREAM"))) || Directory.Exists(Path.Combine(dir, "VIDEO_TS")))
+                {
+                    // a Blu-ray / DVD folder is one movie; ready when its size stops changing
+                    long ds = SizeOf(dir), had;
+                    if (ds > 0 && !skip.Contains(dir) && !(seen.TryGetValue(dir, out had) && (had < 0 || had == ds)))
+                    {
+                        WatchItem d = new WatchItem();
+                        d.Path = dir; d.Size = ds; d.Free = true;
+                        found.Add(d);
+                    }
+                    return;
+                }
+            }
+            if (depth > 6) return;
+            string[] files;
+            try { files = Directory.GetFiles(dir); }
+            catch { return; }
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            foreach (string f in files)
+            {
+                if (!IsVideo(f) || Path.GetFileName(f).StartsWith(".") || skip.Contains(f)) continue;
+                long size, had;
+                try
+                {
+                    FileInfo fi = new FileInfo(f);
+                    if ((fi.Attributes & FileAttributes.Hidden) != 0) continue;
+                    size = fi.Length;
+                }
+                catch { continue; }
+                if (size <= 0 || (seen.TryGetValue(f, out had) && (had < 0 || had == size))) continue;
+                WatchItem w = new WatchItem();
+                w.Path = f;
+                w.Size = size;
+                // a file still being copied is open for writing: opening it without sharing write access then fails
+                try { using (new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read)) { } w.Free = true; }
+                catch { }
+                found.Add(w);
+            }
+            string[] subs;
+            try { subs = Directory.GetDirectories(dir); }
+            catch { return; }
+            Array.Sort(subs, StringComparer.OrdinalIgnoreCase);
+            foreach (string d in subs) WalkWatch(d, outDir, skip, seen, found, depth + 1);
+        }
+
+        private void OnWatchScanned(string dir, string outDir, List<WatchItem> found, string error)
+        {
+            if (!defWatchOn || !string.Equals(dir, defWatchDir, StringComparison.OrdinalIgnoreCase)) return;   // switched off or changed meanwhile
+            if (error != null)
+            {
+                if (!watchErrorShown) SetStatus("Watch folder: " + error, true);
+                watchErrorShown = true;
+                return;
+            }
+            watchErrorShown = false;
+            List<string> ready = new List<string>();
+            Dictionary<string, long> sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            foreach (WatchItem w in found)
+            {
+                sizes[w.Path] = w.Size;
+                if (known.ContainsKey(w.Path)) continue;
+                long last;
+                if (!w.Free || !watchSizes.TryGetValue(w.Path, out last) || last != w.Size) continue;   // still arriving: look again next time
+                bool encoded = false;
+                try { encoded = outDir.Length > 0 && File.Exists(Path.Combine(outDir, OutBase(w.Path) + ".mkv")); } catch { }
+                if (encoded) { RememberWatched(w.Path, w.Size); continue; }   // already in the Save to folder
+                ready.Add(w.Path);
+            }
+            watchSizes.Clear();
+            foreach (KeyValuePair<string, long> kv in sizes) watchSizes[kv.Key] = kv.Value;
+            if (ready.Count == 0) return;
+
+            int added = 0;
+            string lastName = "";
+            firstNewItem = null;
+            foreach (string p in ready)
+            {
+                try
+                {
+                    if (!AddOne(p)) continue;
+                    added++;
+                    lastName = Directory.Exists(p) ? OutBase(p) : Path.GetFileName(p);
+                    RememberWatched(p, sizes[p]);
+                }
+                catch (Exception ex) { SetStatus("Watch folder: could not add " + p + ": " + ex.Message, true); }
+            }
+            if (added == 0) return;
+            UpdateTotals();
+            // don't take the selection away from a movie whose tracks are being chosen
+            if (lv.SelectedItems.Count == 0 && firstNewItem != null) { firstNewItem.Selected = true; firstNewItem.EnsureVisible(); }
+            UpdateQueueButton();
+            string what = added == 1 ? lastName : added + " movies";
+            SetStatus("Added from the watch folder: " + what + "." + (IsRunning() ? " Choose the tracks, then press Add to queue." : ""), false);
+        }
+
         // ------------------------------------------------------------------ output folder
         private void BrowseOutput()
         {
@@ -1960,7 +2191,42 @@ namespace EncodeMediaGui
         // Same folder Encode-Media.ps1 writes to.
         private static string LogFolder()
         {
-            return Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EncodeMedia"), "Logs");
+            string root = Environment.GetEnvironmentVariable("ENCODEMEDIA_DATA");   // testing, the same as Encode-Media.ps1
+            if (string.IsNullOrEmpty(root)) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EncodeMedia");
+            return Path.Combine(root, "Logs");
+        }
+
+        private const int LogKeepDays = 30;
+
+        // With "Delete old logs" on: the per-movie .log files not written to for LogKeepDays days are deleted, in the
+        // background. encode_summary.csv (and any other file) is kept.
+        private void DeleteOldLogs()
+        {
+            if (!defDeleteOldLogs) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int n = 0;
+                try
+                {
+                    string dir = LogFolder();
+                    if (!Directory.Exists(dir)) return;
+                    DateTime cut = DateTime.Now.AddDays(-LogKeepDays);
+                    foreach (string f in Directory.GetFiles(dir, "*.log"))
+                    {
+                        try
+                        {
+                            if (!string.Equals(Path.GetExtension(f), ".log", StringComparison.OrdinalIgnoreCase)) continue;   // *.log also matches *.logx
+                            if (File.GetLastWriteTime(f) >= cut) continue;
+                            File.Delete(f);
+                            n++;
+                        }
+                        catch { }   // in use or read-only: kept
+                    }
+                }
+                catch { }
+                if (n > 0)
+                    try { BeginInvoke((MethodInvoker)delegate { AppendLog("Deleted " + n + " log file(s) older than " + LogKeepDays + " days."); }); } catch { }
+            });
         }
 
         // Quotes one command-line argument using the rules the Windows C runtime (and so PowerShell) uses to split it.
@@ -2152,6 +2418,7 @@ namespace EncodeMediaGui
             args.Append(" -Encoder ").Append(EncoderKeys[Math.Max(0, cmbEncoder.SelectedIndex)]);
             if (!chkDelete.Checked) args.Append(" -KeepSource");
             if (defRecycle) args.Append(" -RecycleSource");
+            if (!defCrop) args.Append(" -NoCrop");
             if (!chkTags.Checked) args.Append(" -KeepTags");
             if (!chkChapters.Checked) args.Append(" -KeepChapters");
             if (!chkCover.Checked) args.Append(" -KeepCover");
@@ -2369,6 +2636,7 @@ namespace EncodeMediaGui
                         if (outBytes >= 0) fileActual[key] = outBytes;
                     }
                     cntOk++;
+                    RememberEncoded(RowOf(f[2]) != null ? (string)RowOf(f[2]).Tag : f[2]);
                     SetRowStatus(f[2], StDone, "Done: " + summary);
                 }
                 else if (f[1] == "skipped") { cntSkip++; SetRowStatus(f[2], StSkipped, "Skipped: " + summary); }
@@ -2406,6 +2674,8 @@ namespace EncodeMediaGui
         {
             if (running == null) return;
             cancelling = true;
+            if (paused) { SuspendTree(false); paused = false; }   // a paused encode is resumed first, so it can be ended normally
+            UpdatePauseButton();
             lblStep.Text = "Stopping...";
             btnCancel.Enabled = false;
             int pid = -1;
@@ -2735,6 +3005,9 @@ namespace EncodeMediaGui
             if (busy) UpdateQueueButton();
             btnStart.Invalidate();
             btnCancel.Enabled = busy;
+            if (!busy) paused = false;
+            KeepAwake(busy && !paused);
+            UpdatePauseButton();
             txtOut.Enabled = !busy;
             chkDelete.Enabled = !chkReplace.Checked;   // during a run it applies to the files added to the queue (see AddToQueue)
             chkTags.Enabled = !busy;
@@ -3571,6 +3844,144 @@ namespace EncodeMediaGui
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
 
+        // ------------------------------------------------------------------ keep awake, pause
+        [DllImport("kernel32.dll")]
+        private static extern uint SetThreadExecutionState(uint flags);
+        [DllImport("ntdll.dll")]
+        private static extern int NtSuspendProcess(IntPtr process);
+        [DllImport("ntdll.dll")]
+        private static extern int NtResumeProcess(IntPtr process);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+        [DllImport("kernel32.dll", EntryPoint = "Process32FirstW", CharSet = CharSet.Unicode)]
+        private static extern bool Process32First(IntPtr snap, ref ProcessEntry entry);
+        [DllImport("kernel32.dll", EntryPoint = "Process32NextW", CharSet = CharSet.Unicode)]
+        private static extern bool Process32Next(IntPtr snap, ref ProcessEntry entry);
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct ProcessEntry
+        {
+            public uint dwSize, cntUsage, th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID, cntThreads, th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+        }
+
+        private bool paused;
+        private string pausedStep = "";
+
+        // While a run is going (and not paused) Windows doesn't go to sleep by itself; the screen may still turn off.
+        private static void KeepAwake(bool on)
+        {
+            const uint Continuous = 0x80000000, SystemRequired = 0x00000001;
+            try { SetThreadExecutionState(on ? Continuous | SystemRequired : Continuous); } catch { }
+        }
+
+        // The script and everything it started (ffmpeg, mkvmerge, dovi_tool), children first.
+        private static List<int> ProcessTree(int root)
+        {
+            Dictionary<int, List<int>> kids = new Dictionary<int, List<int>>();
+            IntPtr snap = CreateToolhelp32Snapshot(0x2, 0);   // TH32CS_SNAPPROCESS
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return new List<int> { root };
+            try
+            {
+                ProcessEntry e = new ProcessEntry();
+                e.dwSize = (uint)Marshal.SizeOf(typeof(ProcessEntry));
+                for (bool ok = Process32First(snap, ref e); ok; ok = Process32Next(snap, ref e))
+                {
+                    int parent = (int)e.th32ParentProcessID, pid = (int)e.th32ProcessID;
+                    if (pid == parent) continue;
+                    List<int> l;
+                    if (!kids.TryGetValue(parent, out l)) { l = new List<int>(); kids[parent] = l; }
+                    l.Add(pid);
+                }
+            }
+            finally { CloseHandle(snap); }
+            List<int> order = new List<int>();
+            HashSet<int> seen = new HashSet<int>();
+            Stack<int> todo = new Stack<int>();
+            todo.Push(root);
+            while (todo.Count > 0)
+            {
+                int p = todo.Pop();
+                if (!seen.Add(p)) continue;
+                order.Add(p);
+                List<int> l;
+                if (kids.TryGetValue(p, out l)) foreach (int c in l) todo.Push(c);
+            }
+            order.Reverse();   // the encoders before the script that waits for them
+            return order;
+        }
+
+        private readonly List<int> pausedPids = new List<int>();
+
+        // Each suspend adds one to a process's suspend count, so every process is suspended exactly once and the
+        // same ones are resumed.
+        private void SuspendTree(bool suspend)
+        {
+            if (!suspend)
+            {
+                for (int i = pausedPids.Count - 1; i >= 0; i--)   // the script first, then what it started
+                {
+                    try { using (Process p = Process.GetProcessById(pausedPids[i])) NtResumeProcess(p.Handle); } catch { }
+                }
+                pausedPids.Clear();
+                return;
+            }
+            int root;
+            try { root = running.Id; } catch { return; }
+            // a second look catches a tool the script was just starting
+            for (int pass = 0; pass < 2; pass++)
+                foreach (int pid in ProcessTree(root))
+                {
+                    if (pausedPids.Contains(pid)) continue;
+                    try
+                    {
+                        using (Process p = Process.GetProcessById(pid))
+                            if (NtSuspendProcess(p.Handle) == 0) pausedPids.Add(pid);
+                    }
+                    catch { }
+                }
+        }
+
+        private void TogglePause()
+        {
+            if (!IsRunning() || cancelling) return;
+            if (!paused)
+            {
+                SuspendTree(true);
+                paused = true;
+                pausedStep = lblStep.Text;
+                lblStep.Text = "Paused";
+                if (currentPath != null) SetRowStatus(currentPath, StRunning, "Paused" + (runPct >= 0 ? "  " + runPct.ToString("0") + "%" : ""));
+                Text = "Paused - cVa Encoder for Plex " + Program.VersionText();
+                SetStatus("Paused: the encode is stopped where it is. Press Resume to carry on. The PC can go to sleep while paused.", false);
+                KeepAwake(false);
+            }
+            else
+            {
+                SuspendTree(false);
+                paused = false;
+                lblStep.Text = pausedStep;
+                if (currentPath != null) SetRowStatus(currentPath, StRunning, pausedStep + (runPct >= 0 ? "  " + runPct.ToString("0") + "%" : ""));
+                SetStatus("Resumed.", false);
+                KeepAwake(true);
+            }
+            UpdatePauseButton();
+        }
+
+        private void UpdatePauseButton()
+        {
+            btnPause.Text = paused ? "Resume" : "Pause";
+            btnPause.Glyph = paused ? Glyph.Play : Glyph.Pause;
+            btnPause.Enabled = IsRunning() && !cancelling;
+            btnPause.Invalidate();
+        }
+
         private Color StatusColor(int st)
         {
             if (st == StRunning) return T.Running;
@@ -3882,6 +4293,8 @@ namespace EncodeMediaGui
         private int defQuality = 2, defKbps = 9000, defRes;
         private bool defKeepTags, defKeepChapters, defKeepCover, defKeepNames;
         private string defOutput = "";
+        private bool defWatchOn, defDeleteOldLogs, defCrop = true;
+        private string defWatchDir = "";
         private bool haveDefaults;
 
         private const int SettingsColW = 300;   // width of each Settings column (before DPI scaling), gap included
@@ -4032,12 +4445,24 @@ namespace EncodeMediaGui
             enc.Margin = new Padding(0);
             c2.Controls.Add(enc);
             Label encHint = new Label();
-            encHint.Text = "Auto: NVIDIA if it works, else Intel Quick Sync, else the CPU. CPU (x265) works on any PC but is many times slower.";
+            encHint.Text = "Auto: NVENC (NVIDIA) if it works, else QSV (Intel Quick Sync), else the CPU (x265). The CPU works on any PC but is many times slower.";
             encHint.Tag = "faint";
             encHint.AutoSize = true;
             encHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
             encHint.Margin = new Padding(0, S(4), 0, 0);
             c2.Controls.Add(encHint);
+
+            c2.Controls.Add(SectionLabel("Picture"));
+            ToggleSwitch tCrop = Toggle("Remove black bars");
+            tCrop.Checked = defCrop;
+            c2.Controls.Add(tCrop);
+            Label cropHint = new Label();
+            cropHint.Text = "Bars above and below (or beside) the picture are found before each movie and cut away, so they don't use bitrate. A film whose picture changes shape (IMAX scenes) is never cut into.";
+            cropHint.Tag = "faint";
+            cropHint.AutoSize = true;
+            cropHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
+            cropHint.Margin = new Padding(0, 0, 0, S(4));
+            c2.Controls.Add(cropHint);
 
             c2.Controls.Add(SectionLabel("Keep from the original"));
             ToggleSwitch kTags = Toggle("Tags");
@@ -4095,6 +4520,51 @@ namespace EncodeMediaGui
             outHint.Margin = new Padding(0, S(4), 0, 0);
             c3.Controls.Add(outHint);
 
+            c3.Controls.Add(SectionLabel("Watch folder"));
+            ToggleSwitch tWatch = Toggle("Add new movies from a folder");
+            tWatch.Checked = defWatchOn;
+            c3.Controls.Add(tWatch);
+            FieldBox wf = new FieldBox();
+            wf.Dock = DockStyle.Fill;
+            wf.Height = S(38);
+            wf.Margin = new Padding(0, S(4), 0, 0);
+            wf.Padding = new Padding(S(10), S(4), S(4), S(4));
+            TableLayoutPanel wfg = Grid(2, 1);
+            wfg.Dock = DockStyle.Fill;
+            wfg.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            wfg.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            wfg.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            TextBox tWatchDir = new TextBox();
+            tWatchDir.BorderStyle = BorderStyle.None;
+            tWatchDir.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            tWatchDir.Margin = new Padding(0, 0, S(4), 0);
+            tWatchDir.Text = defWatchDir;
+            FlatBtn bWatch = Btn("Change", null, BtnKind.Ghost);
+            bWatch.Height = S(28);
+            bWatch.Margin = new Padding(0);
+            bWatch.Anchor = AnchorStyles.Right;
+            bWatch.Click += delegate
+            {
+                using (FolderBrowserDialog fb = new FolderBrowserDialog())
+                {
+                    fb.Description = "Choose the folder to watch. Movies copied into it (or its subfolders) are added to the list.";
+                    fb.ShowNewFolderButton = true;
+                    if (tWatchDir.Text.Trim().Length > 0 && Directory.Exists(tWatchDir.Text.Trim())) fb.SelectedPath = tWatchDir.Text.Trim();
+                    if (fb.ShowDialog(dlg) == DialogResult.OK) { tWatchDir.Text = fb.SelectedPath; tWatch.Checked = true; }
+                }
+            };
+            wfg.Controls.Add(tWatchDir, 0, 0);
+            wfg.Controls.Add(bWatch, 1, 0);
+            wf.Controls.Add(wfg);
+            c3.Controls.Add(wf);
+            Label watchHint = new Label();
+            watchHint.Text = "While the app is open, movies copied into this folder or its subfolders are added to the list once the copy has finished. Movies already in the Save to folder, or added from here before, are skipped. Nothing is encoded until you press Encode.";
+            watchHint.Tag = "faint";
+            watchHint.AutoSize = true;
+            watchHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
+            watchHint.Margin = new Padding(0, S(4), 0, 0);
+            c3.Controls.Add(watchHint);
+
             c3.Controls.Add(SectionLabel("Original files"));
             ToggleSwitch tReplace = Toggle("Replace the original files");
             tReplace.Danger = true;
@@ -4138,6 +4608,16 @@ namespace EncodeMediaGui
             ToggleSwitch tLog = Toggle("Always show the log");
             tLog.Checked = defAlwaysLog;
             c3.Controls.Add(tLog);
+            ToggleSwitch tOldLogs = Toggle("Delete logs older than " + LogKeepDays + " days");
+            tOldLogs.Checked = defDeleteOldLogs;
+            c3.Controls.Add(tOldLogs);
+            Label logHint = new Label();
+            logHint.Text = "Checked when the app starts. Only the logs of single movies are deleted; the summary (encode_summary.csv) is kept.";
+            logHint.Tag = "faint";
+            logHint.AutoSize = true;
+            logHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
+            logHint.Margin = new Padding(0, 0, 0, S(4));
+            c3.Controls.Add(logHint);
 
             FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.FlowDirection = FlowDirection.RightToLeft;
@@ -4171,6 +4651,24 @@ namespace EncodeMediaGui
                         return;
                     }
                 }
+                string wd = tWatchDir.Text.Trim().Trim(new char[] { '"' });
+                if (wd.Length > 0)
+                {
+                    try { wd = Path.GetFullPath(wd); }
+                    catch
+                    {
+                        MessageBox.Show(dlg, "The watch folder is not a valid folder path.", "Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                }
+                if (tWatch.Checked && (wd.Length == 0 || !Directory.Exists(wd)))
+                {
+                    MessageBox.Show(dlg, wd.Length == 0 ? "Choose the folder to watch (Change), or switch the watch folder off." : "The watch folder doesn't exist:\n" + wd,
+                        "Settings", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                defWatchOn = tWatch.Checked;
+                defWatchDir = wd;
                 defTickAudio = tAudio.Checked;
                 defTickSubs = tSubs.Checked;
                 defQuality = Math.Max(0, q.SelectedIndex);
@@ -4184,6 +4682,8 @@ namespace EncodeMediaGui
                 defKeepNames = kNames.Checked;
                 defOutput = od;
                 defAlwaysLog = tLog.Checked;
+                defDeleteOldLogs = tOldLogs.Checked;
+                defCrop = tCrop.Checked;
                 defReplace = tReplace.Checked;
                 defRecycle = tRecycle.Checked;
                 defUpdateCheck = tUpd.Checked;
@@ -4221,6 +4721,8 @@ namespace EncodeMediaGui
             SaveSettings();
             ApplyDefaults(false);
             SetStatus("Settings saved. They apply to movies you add from now on, and every time the app starts.", false);
+            StartWatching();
+            DeleteOldLogs();
         }
 
         // Puts the defaults into the main window. At start-up everything; after Save in Settings the parts that
@@ -4327,6 +4829,10 @@ namespace EncodeMediaGui
                     else if (key == "DefAudio") { int idx = Array.IndexOf(AudioOutKeys, val); if (idx >= 0) defAudioOut = idx; }
                     else if (key == "RecycleSource") defRecycle = val != "0";
                     else if (key == "CheckUpdates") defUpdateCheck = val == "1";
+                    else if (key == "WatchFolder") defWatchDir = val;
+                    else if (key == "WatchOn") defWatchOn = val == "1";
+                    else if (key == "DeleteOldLogs") defDeleteOldLogs = val == "1";
+                    else if (key == "RemoveBlackBars") defCrop = val != "0";
                 }
                 // settings from before the Settings window: the last choices become the defaults
                 if (!haveDefaults)
@@ -4379,7 +4885,11 @@ namespace EncodeMediaGui
                     "DefEncoder=" + EncoderKeys[defEncoder],
                     "DefAudio=" + AudioOutKeys[defAudioOut],
                     "RecycleSource=" + (defRecycle ? "1" : "0"),
-                    "CheckUpdates=" + (defUpdateCheck ? "1" : "0")
+                    "CheckUpdates=" + (defUpdateCheck ? "1" : "0"),
+                    "WatchOn=" + (defWatchOn ? "1" : "0"),
+                    "WatchFolder=" + defWatchDir,
+                    "DeleteOldLogs=" + (defDeleteOldLogs ? "1" : "0"),
+                    "RemoveBlackBars=" + (defCrop ? "1" : "0")
                 };
                 File.WriteAllLines(file, lines, Encoding.UTF8);
             }
@@ -4460,6 +4970,7 @@ namespace EncodeMediaGui
         public const string Add = "", NewFolder = "", Delete = "", Folder = "", Document = "";
         public const string Moon = "", Sun = "", Play = "", Stop = "", Switch = "";
         public const string ChevronUp = "", ChevronDown = "";
+        public const string Pause = "";
     }
 
     internal static class Ui
