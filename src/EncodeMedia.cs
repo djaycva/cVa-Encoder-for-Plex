@@ -168,7 +168,7 @@ namespace EncodeMediaGui
             LoadSettings();
             ApplyTheme(chkDark.Checked);
             Load += delegate { ApplyNativeTheme(); };   // title bar, scroll bars and list headers need window handles
-            Shown += delegate { if (defUpdateCheck) CheckForUpdates(false); StartWatching(); DeleteOldLogs(); };
+            Shown += delegate { if (defUpdateCheck) CheckForUpdates(false); DeleteOldLogs(); };
             UpdateTotals();
 
             string script = ScriptPath();
@@ -1449,6 +1449,8 @@ namespace EncodeMediaGui
         {
             int added = 0;
             firstNewItem = null;
+            // folders added, with the movies that came from each (their subtitle files are offered afterwards)
+            List<KeyValuePair<string, List<string>>> folders = new List<KeyValuePair<string, List<string>>>();
             foreach (string raw in paths)
             {
                 if (string.IsNullOrEmpty(raw)) continue;
@@ -1465,8 +1467,10 @@ namespace EncodeMediaGui
                         }
                         string[] inside = Directory.GetFiles(raw);
                         Array.Sort(inside, StringComparer.OrdinalIgnoreCase);
+                        List<string> fromHere = new List<string>();
                         foreach (string f in inside)
-                            if (IsVideo(f) && AddOne(f)) added++;
+                            if (IsVideo(f) && AddOne(f)) { added++; fromHere.Add(Path.GetFullPath(f)); }
+                        if (fromHere.Count > 0) folders.Add(new KeyValuePair<string, List<string>>(raw, fromHere));
                         // disc folders one level down (a folder of movies, each a disc)
                         string[] subs = Directory.GetDirectories(raw);
                         Array.Sort(subs, StringComparer.OrdinalIgnoreCase);
@@ -1495,7 +1499,101 @@ namespace EncodeMediaGui
                 firstNewItem.EnsureVisible();
             }
             UpdateQueueButton();
+            if (folders.Count > 0) OfferFolderSubs(folders);
             return added;
+        }
+
+        // Subtitle files in an added folder (or its Subs / Subtitles folder): offered once for all the movies added.
+        // A folder with one movie gives it every file; with several, a file goes to the movie whose name it starts with
+        // (or whose name is its folder inside Subs). Each file gets the language from Settings, or the user is asked.
+        private void OfferFolderSubs(List<KeyValuePair<string, List<string>>> folders)
+        {
+            List<KeyValuePair<string, string>> found = FindFolderSubs(folders);
+            if (found.Count == 0) return;
+
+            StringBuilder list = new StringBuilder();
+            for (int i = 0; i < found.Count && i < 10; i++)
+                list.Append("\n  ").Append(Path.GetFileName(found[i].Key)).Append("  >  ").Append(Path.GetFileNameWithoutExtension(found[i].Value));
+            if (found.Count > 10) list.Append("\n  ... and ").Append(found.Count - 10).Append(" more");
+            string how = defSubLang.Length > 0 ? "They get the language set in Settings (" + LangName(defSubLang) + ")."
+                                               : "You'll be asked for the language of each file (no language is set in Settings).";
+            DialogResult r = MessageBox.Show(this, (found.Count == 1 ? "A subtitle file was found" : found.Count + " subtitle files were found") +
+                " next to the movies you added:" + list + "\n\nAdd " + (found.Count == 1 ? "it" : "them") + " to the movies? " + how,
+                "Subtitle files", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r == DialogResult.Yes) AddFolderSubs(found);
+        }
+
+        // subtitle file -> movie, for the files of the added folders that aren't added yet
+        private List<KeyValuePair<string, string>> FindFolderSubs(List<KeyValuePair<string, List<string>>> folders)
+        {
+            List<KeyValuePair<string, string>> found = new List<KeyValuePair<string, string>>();   // subtitle file, movie
+            foreach (KeyValuePair<string, List<string>> fo in folders)
+            {
+                List<string> files = new List<string>();
+                try
+                {
+                    files.AddRange(Directory.GetFiles(fo.Key));
+                    foreach (string d in Directory.GetDirectories(fo.Key))
+                    {
+                        string n = Path.GetFileName(d).ToLowerInvariant();
+                        if (n != "subs" && n != "sub" && n != "subtitles" && n != "subtitle") continue;
+                        files.AddRange(Directory.GetFiles(d));
+                        foreach (string dd in Directory.GetDirectories(d)) files.AddRange(Directory.GetFiles(dd));
+                    }
+                }
+                catch { }
+                files.Sort(StringComparer.OrdinalIgnoreCase);
+                foreach (string f in files)
+                {
+                    if (Array.IndexOf(SubFileTypes, Path.GetExtension(f).ToLowerInvariant()) < 0) continue;
+                    string movie = null;
+                    if (fo.Value.Count == 1) movie = fo.Value[0];
+                    else
+                    {
+                        string fname = Path.GetFileName(f), parent = Path.GetFileName(Path.GetDirectoryName(f));
+                        int best = 0;
+                        foreach (string m in fo.Value)
+                        {
+                            string b = Path.GetFileNameWithoutExtension(m);
+                            bool match = fname.StartsWith(b, StringComparison.OrdinalIgnoreCase) || string.Equals(parent, b, StringComparison.OrdinalIgnoreCase);
+                            if (match && b.Length > best) { best = b.Length; movie = m; }
+                        }
+                    }
+                    FileTracks ft;
+                    if (movie == null || !tracks.TryGetValue(movie, out ft)) continue;
+                    bool have = false;
+                    foreach (SubTrack x in ft.SubFiles) if (string.Equals(x.File, f, StringComparison.OrdinalIgnoreCase)) have = true;
+                    if (!have) found.Add(new KeyValuePair<string, string>(f, movie));
+                }
+            }
+            return found;
+        }
+
+        // Adds the subtitle files with the language from Settings, or asks for each (Cancel skips that file).
+        private void AddFolderSubs(List<KeyValuePair<string, string>> found)
+        {
+            int n2 = 0;
+            foreach (KeyValuePair<string, string> pr in found)
+            {
+                FileTracks ft;
+                if (!tracks.TryGetValue(pr.Value, out ft)) continue;
+                string lang; bool forced;
+                GuessSubInfo(pr.Key, out lang, out forced);
+                if (defSubLang.Length > 0) lang = defSubLang;
+                else if (!AskSubInfo(Path.GetFileName(pr.Key) + "  >  " + Path.GetFileNameWithoutExtension(pr.Value), ref lang, ref forced)) continue;   // Cancel skips this file
+                string ext = Path.GetExtension(pr.Key).ToLowerInvariant();
+                SubTrack t = new SubTrack();
+                t.File = pr.Key;
+                t.Codec = ext == ".sup" ? "pgs" : ext.TrimStart('.');
+                t.Language = lang;
+                t.IsForced = forced;
+                t.Keep = true;
+                ft.SubFiles.Add(t);
+                RefreshRow(ft);
+                n2++;
+            }
+            ShowTracks();
+            if (n2 > 0) SetStatus("Added " + (n2 == 1 ? "1 subtitle file" : n2 + " subtitle files") + " from the folder. Untick one or press Delete to leave it out.", false);
         }
 
         private bool AddOne(string path)
@@ -1620,227 +1718,6 @@ namespace EncodeMediaGui
         {
             string[] dropped = e.Data.GetData(DataFormats.FileDrop) as string[];
             if (dropped != null) AddPaths(dropped);
-        }
-
-        // ------------------------------------------------------------------ watch folder
-        // Every WatchSeconds the folder (and its subfolders) is listed on a background thread. A movie is added once its
-        // size hasn't changed since the last look and it isn't open for writing any more (so a copy has finished).
-        // Movies added from the folder are remembered (watch-folder-added.txt, path and size), so one removed from the
-        // list or already encoded isn't added again, also after a restart.
-        private const int WatchSeconds = 10;
-        private System.Windows.Forms.Timer watchTimer;
-        private bool watchScanning, watchErrorShown, watchSeenLoaded;
-        private readonly Dictionary<string, long> watchSizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);   // size at the last look
-        private readonly Dictionary<string, long> watchSeen = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);    // added before (-1: any size)
-
-        private sealed class WatchItem
-        {
-            public string Path;
-            public long Size;
-            public bool Free;     // not open for writing by another program
-        }
-
-        private static string WatchSeenFile()
-        {
-            string root = Environment.GetEnvironmentVariable("ENCODEMEDIA_DATA");   // testing: keeps test data apart
-            if (string.IsNullOrEmpty(root)) root = Path.GetDirectoryName(SettingsFile());
-            return Path.Combine(root, "watch-folder-added.txt");
-        }
-
-        private void LoadWatchSeen()
-        {
-            if (watchSeenLoaded) return;
-            watchSeenLoaded = true;
-            try
-            {
-                string file = WatchSeenFile();
-                if (!File.Exists(file)) return;
-                foreach (string line in File.ReadAllLines(file, Encoding.UTF8))
-                {
-                    int bar = line.IndexOf('|');
-                    long size;
-                    if (bar > 0 && long.TryParse(line.Substring(0, bar), out size)) watchSeen[line.Substring(bar + 1)] = size;
-                }
-            }
-            catch { }
-        }
-
-        private void RememberWatched(string path, long size)
-        {
-            long had;
-            if (watchSeen.TryGetValue(path, out had) && had == size) return;
-            watchSeen[path] = size;
-            try
-            {
-                string file = WatchSeenFile();
-                Directory.CreateDirectory(Path.GetDirectoryName(file));
-                File.AppendAllText(file, size + "|" + path + Environment.NewLine, Encoding.UTF8);
-            }
-            catch { }
-        }
-
-        private bool InWatchFolder(string path)
-        {
-            if (!defWatchOn || defWatchDir.Length == 0) return false;
-            string root = defWatchDir.TrimEnd('\\') + "\\";
-            return path.StartsWith(root, StringComparison.OrdinalIgnoreCase);
-        }
-
-        // A movie from the watch folder was encoded: neither it nor the file that replaced it is added again.
-        private void RememberEncoded(string src)
-        {
-            if (!InWatchFolder(src)) return;
-            long size;
-            RememberWatched(src, fileSize.TryGetValue(src, out size) ? size : -1);
-            try { RememberWatched(Path.Combine(Path.GetDirectoryName(src.TrimEnd('\\')), OutBase(src) + ".mkv"), -1); } catch { }
-        }
-
-        // Turns the watch on or off after the settings were loaded or saved.
-        private void StartWatching()
-        {
-            if (watchTimer == null)
-            {
-                watchTimer = new System.Windows.Forms.Timer();
-                watchTimer.Interval = WatchSeconds * 1000;
-                watchTimer.Tick += delegate { ScanWatchFolder(); };
-            }
-            watchSizes.Clear();
-            watchErrorShown = false;
-            bool on = defWatchOn && defWatchDir.Length > 0;
-            watchTimer.Enabled = on;
-            if (on)
-            {
-                LoadWatchSeen();
-                ScanWatchFolder();
-            }
-        }
-
-        private void ScanWatchFolder()
-        {
-            if (watchScanning || !defWatchOn || defWatchDir.Length == 0 || IsDisposed) return;
-            string dir = defWatchDir;
-            string outDir = txtOut.Text.Trim().Trim(new char[] { '"' });
-            HashSet<string> skip = new HashSet<string>(known.Keys, StringComparer.OrdinalIgnoreCase);
-            Dictionary<string, long> seen = new Dictionary<string, long>(watchSeen, StringComparer.OrdinalIgnoreCase);
-            watchScanning = true;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                List<WatchItem> found = new List<WatchItem>();
-                string error = null;
-                try
-                {
-                    if (!Directory.Exists(dir)) error = "the folder " + dir + " can't be found.";
-                    else WalkWatch(dir, outDir, skip, seen, found, 0);
-                }
-                catch (Exception ex) { error = ex.Message; }
-                try { BeginInvoke((MethodInvoker)delegate { watchScanning = false; OnWatchScanned(dir, outDir, found, error); }); }
-                catch { watchScanning = false; }
-            });
-        }
-
-        private static void WalkWatch(string dir, string outDir, HashSet<string> skip, Dictionary<string, long> seen, List<WatchItem> found, int depth)
-        {
-            if (depth > 0)
-            {
-                string name = Path.GetFileName(dir.TrimEnd('\\'));
-                if (string.Equals(name, "EncodeMedia-Temp", StringComparison.OrdinalIgnoreCase) || name.StartsWith("$") || name.StartsWith(".")
-                    || string.Equals(name, "System Volume Information", StringComparison.OrdinalIgnoreCase)) return;
-                if (outDir.Length > 0 && string.Equals(dir.TrimEnd('\\'), outDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;
-                try { if ((new DirectoryInfo(dir).Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) return; }
-                catch { return; }
-                if (Directory.Exists(Path.Combine(dir, Path.Combine("BDMV", "STREAM"))) || Directory.Exists(Path.Combine(dir, "VIDEO_TS")))
-                {
-                    // a Blu-ray / DVD folder is one movie; ready when its size stops changing
-                    long ds = SizeOf(dir), had;
-                    if (ds > 0 && !skip.Contains(dir) && !(seen.TryGetValue(dir, out had) && (had < 0 || had == ds)))
-                    {
-                        WatchItem d = new WatchItem();
-                        d.Path = dir; d.Size = ds; d.Free = true;
-                        found.Add(d);
-                    }
-                    return;
-                }
-            }
-            if (depth > 6) return;
-            string[] files;
-            try { files = Directory.GetFiles(dir); }
-            catch { return; }
-            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-            foreach (string f in files)
-            {
-                if (!IsVideo(f) || Path.GetFileName(f).StartsWith(".") || skip.Contains(f)) continue;
-                long size, had;
-                try
-                {
-                    FileInfo fi = new FileInfo(f);
-                    if ((fi.Attributes & FileAttributes.Hidden) != 0) continue;
-                    size = fi.Length;
-                }
-                catch { continue; }
-                if (size <= 0 || (seen.TryGetValue(f, out had) && (had < 0 || had == size))) continue;
-                WatchItem w = new WatchItem();
-                w.Path = f;
-                w.Size = size;
-                // a file still being copied is open for writing: opening it without sharing write access then fails
-                try { using (new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read)) { } w.Free = true; }
-                catch { }
-                found.Add(w);
-            }
-            string[] subs;
-            try { subs = Directory.GetDirectories(dir); }
-            catch { return; }
-            Array.Sort(subs, StringComparer.OrdinalIgnoreCase);
-            foreach (string d in subs) WalkWatch(d, outDir, skip, seen, found, depth + 1);
-        }
-
-        private void OnWatchScanned(string dir, string outDir, List<WatchItem> found, string error)
-        {
-            if (!defWatchOn || !string.Equals(dir, defWatchDir, StringComparison.OrdinalIgnoreCase)) return;   // switched off or changed meanwhile
-            if (error != null)
-            {
-                if (!watchErrorShown) SetStatus("Watch folder: " + error, true);
-                watchErrorShown = true;
-                return;
-            }
-            watchErrorShown = false;
-            List<string> ready = new List<string>();
-            Dictionary<string, long> sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            foreach (WatchItem w in found)
-            {
-                sizes[w.Path] = w.Size;
-                if (known.ContainsKey(w.Path)) continue;
-                long last;
-                if (!w.Free || !watchSizes.TryGetValue(w.Path, out last) || last != w.Size) continue;   // still arriving: look again next time
-                bool encoded = false;
-                try { encoded = outDir.Length > 0 && File.Exists(Path.Combine(outDir, OutBase(w.Path) + ".mkv")); } catch { }
-                if (encoded) { RememberWatched(w.Path, w.Size); continue; }   // already in the Save to folder
-                ready.Add(w.Path);
-            }
-            watchSizes.Clear();
-            foreach (KeyValuePair<string, long> kv in sizes) watchSizes[kv.Key] = kv.Value;
-            if (ready.Count == 0) return;
-
-            int added = 0;
-            string lastName = "";
-            firstNewItem = null;
-            foreach (string p in ready)
-            {
-                try
-                {
-                    if (!AddOne(p)) continue;
-                    added++;
-                    lastName = Directory.Exists(p) ? OutBase(p) : Path.GetFileName(p);
-                    RememberWatched(p, sizes[p]);
-                }
-                catch (Exception ex) { SetStatus("Watch folder: could not add " + p + ": " + ex.Message, true); }
-            }
-            if (added == 0) return;
-            UpdateTotals();
-            // don't take the selection away from a movie whose tracks are being chosen
-            if (lv.SelectedItems.Count == 0 && firstNewItem != null) { firstNewItem.Selected = true; firstNewItem.EnsureVisible(); }
-            UpdateQueueButton();
-            string what = added == 1 ? lastName : added + " movies";
-            SetStatus("Added from the watch folder: " + what + "." + (IsRunning() ? " Choose the tracks, then press Add to queue." : ""), false);
         }
 
         // ------------------------------------------------------------------ output folder
@@ -2636,7 +2513,6 @@ namespace EncodeMediaGui
                         if (outBytes >= 0) fileActual[key] = outBytes;
                     }
                     cntOk++;
-                    RememberEncoded(RowOf(f[2]) != null ? (string)RowOf(f[2]).Tag : f[2]);
                     SetRowStatus(f[2], StDone, "Done: " + summary);
                 }
                 else if (f[1] == "skipped") { cntSkip++; SetRowStatus(f[2], StSkipped, "Skipped: " + summary); }
@@ -3420,7 +3296,8 @@ namespace EncodeMediaGui
                 if (string.Equals(x.File, file, StringComparison.OrdinalIgnoreCase)) { SetStatus("That subtitle file is already added.", false); return; }
             string lang; bool forced;
             GuessSubInfo(file, out lang, out forced);
-            if (!AskSubInfo(Path.GetFileName(file), ref lang, ref forced)) return;
+            if (defSubLang.Length > 0) lang = defSubLang;   // Settings: every added file gets this language
+            else if (!AskSubInfo(Path.GetFileName(file), ref lang, ref forced)) return;
             SubTrack t = new SubTrack();
             t.File = file;
             t.Codec = ext == ".sup" ? "pgs" : ext.TrimStart('.');
@@ -3430,7 +3307,7 @@ namespace EncodeMediaGui
             ft.SubFiles.Add(t);
             ShowTracks();
             RefreshRow(ft);
-            SetStatus("Subtitle file added: " + Path.GetFileName(file) + ". Untick it or press Delete to leave it out.", false);
+            SetStatus("Subtitle file added: " + Path.GetFileName(file) + (lang.Length > 0 ? " (" + LangName(lang) + ")" : "") + ". Untick it or press Delete to leave it out.", false);
         }
 
         // Asks for the language and the forced flag of a subtitle file.
@@ -4293,8 +4170,8 @@ namespace EncodeMediaGui
         private int defQuality = 2, defKbps = 9000, defRes;
         private bool defKeepTags, defKeepChapters, defKeepCover, defKeepNames;
         private string defOutput = "";
-        private bool defWatchOn, defDeleteOldLogs, defCrop = true;
-        private string defWatchDir = "";
+        private bool defDeleteOldLogs, defCrop = true;
+        private string defSubLang = "";   // language for every added subtitle file; empty: ask
         private bool haveDefaults;
 
         private const int SettingsColW = 300;   // width of each Settings column (before DPI scaling), gap included
@@ -4372,6 +4249,26 @@ namespace EncodeMediaGui
             tSubs.Checked = defTickSubs;
             c1.Controls.Add(tAudio);
             c1.Controls.Add(tSubs);
+
+            c1.Controls.Add(SectionLabel("Language of added subtitle files"));
+            FieldBox slb = new FieldBox();
+            slb.Dock = DockStyle.Fill;
+            slb.Height = S(38);
+            slb.Margin = new Padding(0);
+            slb.Padding = new Padding(S(10), S(4), S(10), S(4));
+            TextBox tSubLang = new TextBox();
+            tSubLang.BorderStyle = BorderStyle.None;
+            tSubLang.Dock = DockStyle.Fill;
+            tSubLang.Text = defSubLang.Length > 0 ? LangName(defSubLang) : "";
+            slb.Controls.Add(tSubLang);
+            c1.Controls.Add(slb);
+            Label subLangHint = new Label();
+            subLangHint.Text = "A code or name, such as en or English. Every subtitle file you add gets this language without asking. Leave empty to be asked for each file.";
+            subLangHint.Tag = "faint";
+            subLangHint.AutoSize = true;
+            subLangHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
+            subLangHint.Margin = new Padding(0, S(4), 0, 0);
+            c1.Controls.Add(subLangHint);
 
             c1.Controls.Add(SectionLabel("Audio of new movies"));
             ChoiceList aud = new ChoiceList();
@@ -4520,51 +4417,6 @@ namespace EncodeMediaGui
             outHint.Margin = new Padding(0, S(4), 0, 0);
             c3.Controls.Add(outHint);
 
-            c3.Controls.Add(SectionLabel("Watch folder"));
-            ToggleSwitch tWatch = Toggle("Add new movies from a folder");
-            tWatch.Checked = defWatchOn;
-            c3.Controls.Add(tWatch);
-            FieldBox wf = new FieldBox();
-            wf.Dock = DockStyle.Fill;
-            wf.Height = S(38);
-            wf.Margin = new Padding(0, S(4), 0, 0);
-            wf.Padding = new Padding(S(10), S(4), S(4), S(4));
-            TableLayoutPanel wfg = Grid(2, 1);
-            wfg.Dock = DockStyle.Fill;
-            wfg.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            wfg.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            wfg.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            TextBox tWatchDir = new TextBox();
-            tWatchDir.BorderStyle = BorderStyle.None;
-            tWatchDir.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            tWatchDir.Margin = new Padding(0, 0, S(4), 0);
-            tWatchDir.Text = defWatchDir;
-            FlatBtn bWatch = Btn("Change", null, BtnKind.Ghost);
-            bWatch.Height = S(28);
-            bWatch.Margin = new Padding(0);
-            bWatch.Anchor = AnchorStyles.Right;
-            bWatch.Click += delegate
-            {
-                using (FolderBrowserDialog fb = new FolderBrowserDialog())
-                {
-                    fb.Description = "Choose the folder to watch. Movies copied into it (or its subfolders) are added to the list.";
-                    fb.ShowNewFolderButton = true;
-                    if (tWatchDir.Text.Trim().Length > 0 && Directory.Exists(tWatchDir.Text.Trim())) fb.SelectedPath = tWatchDir.Text.Trim();
-                    if (fb.ShowDialog(dlg) == DialogResult.OK) { tWatchDir.Text = fb.SelectedPath; tWatch.Checked = true; }
-                }
-            };
-            wfg.Controls.Add(tWatchDir, 0, 0);
-            wfg.Controls.Add(bWatch, 1, 0);
-            wf.Controls.Add(wfg);
-            c3.Controls.Add(wf);
-            Label watchHint = new Label();
-            watchHint.Text = "While the app is open, movies copied into this folder or its subfolders are added to the list once the copy has finished. Movies already in the Save to folder, or added from here before, are skipped. Nothing is encoded until you press Encode.";
-            watchHint.Tag = "faint";
-            watchHint.AutoSize = true;
-            watchHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            watchHint.Margin = new Padding(0, S(4), 0, 0);
-            c3.Controls.Add(watchHint);
-
             c3.Controls.Add(SectionLabel("Original files"));
             ToggleSwitch tReplace = Toggle("Replace the original files");
             tReplace.Danger = true;
@@ -4651,24 +4503,15 @@ namespace EncodeMediaGui
                         return;
                     }
                 }
-                string wd = tWatchDir.Text.Trim().Trim(new char[] { '"' });
-                if (wd.Length > 0)
+                string sl = tSubLang.Text.Trim();
+                string slCode = sl.Length == 0 ? "" : NormalizeLang(sl);
+                if (slCode == null || slCode == "und")
                 {
-                    try { wd = Path.GetFullPath(wd); }
-                    catch
-                    {
-                        MessageBox.Show(dlg, "The watch folder is not a valid folder path.", "Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        return;
-                    }
-                }
-                if (tWatch.Checked && (wd.Length == 0 || !Directory.Exists(wd)))
-                {
-                    MessageBox.Show(dlg, wd.Length == 0 ? "Choose the folder to watch (Change), or switch the watch folder off." : "The watch folder doesn't exist:\n" + wd,
-                        "Settings", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(dlg, "\"" + sl + "\" isn't a language code or name I know. Try a code such as en, fr or deu, or leave it empty to be asked for each file.", "Settings", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    tSubLang.Focus();
                     return;
                 }
-                defWatchOn = tWatch.Checked;
-                defWatchDir = wd;
+                defSubLang = slCode;
                 defTickAudio = tAudio.Checked;
                 defTickSubs = tSubs.Checked;
                 defQuality = Math.Max(0, q.SelectedIndex);
@@ -4721,7 +4564,6 @@ namespace EncodeMediaGui
             SaveSettings();
             ApplyDefaults(false);
             SetStatus("Settings saved. They apply to movies you add from now on, and every time the app starts.", false);
-            StartWatching();
             DeleteOldLogs();
         }
 
@@ -4829,9 +4671,8 @@ namespace EncodeMediaGui
                     else if (key == "DefAudio") { int idx = Array.IndexOf(AudioOutKeys, val); if (idx >= 0) defAudioOut = idx; }
                     else if (key == "RecycleSource") defRecycle = val != "0";
                     else if (key == "CheckUpdates") defUpdateCheck = val == "1";
-                    else if (key == "WatchFolder") defWatchDir = val;
-                    else if (key == "WatchOn") defWatchOn = val == "1";
                     else if (key == "DeleteOldLogs") defDeleteOldLogs = val == "1";
+                    else if (key == "DefSubLang") { string l = NormalizeLang(val); defSubLang = l == null || l == "und" ? "" : l; }
                     else if (key == "RemoveBlackBars") defCrop = val != "0";
                 }
                 // settings from before the Settings window: the last choices become the defaults
@@ -4886,10 +4727,9 @@ namespace EncodeMediaGui
                     "DefAudio=" + AudioOutKeys[defAudioOut],
                     "RecycleSource=" + (defRecycle ? "1" : "0"),
                     "CheckUpdates=" + (defUpdateCheck ? "1" : "0"),
-                    "WatchOn=" + (defWatchOn ? "1" : "0"),
-                    "WatchFolder=" + defWatchDir,
                     "DeleteOldLogs=" + (defDeleteOldLogs ? "1" : "0"),
-                    "RemoveBlackBars=" + (defCrop ? "1" : "0")
+                    "RemoveBlackBars=" + (defCrop ? "1" : "0"),
+                    "DefSubLang=" + defSubLang
                 };
                 File.WriteAllLines(file, lines, Encoding.UTF8);
             }
