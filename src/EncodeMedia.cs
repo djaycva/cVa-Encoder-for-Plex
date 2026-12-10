@@ -69,10 +69,14 @@ namespace EncodeMediaGui
         private static readonly string[] QualityKeys = { "Low", "Medium", "High", "VeryHigh" };
         private static readonly string[] QualityShort = { "Low 2-3", "Medium 3-5", "High 5-8", "Very High 8-10" };
         private static readonly string[] ResolutionKeys = { "1080p", "720p" };
+        private static readonly string[] HdrKeys = { "keep", "hdr10", "sdr" };           // the file list's HDR field
+        private static readonly string[] HdrRunKeys = { "Keep", "HDR10", "SDR" };        // Encode-Media.ps1 -Hdr
+        private static readonly string[] HdrNames = { "Keep all", "HDR10", "SDR" };
         // file list columns
         private const int ColQuality = 2, ColAudio = 3, ColSubs = 4, ColStatus = 5, ColFolder = 6;
         private readonly Dictionary<string, int> fileQuality = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> fileRes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);   // index into ResolutionKeys
+        private readonly Dictionary<string, int> fileHdr = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);   // index into HdrKeys
         private FlatBtn btnAllAudio, btnAllSubs;
         private readonly HashSet<string> fileDelete = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // queued during a run with "Delete the source files" on
         private readonly HashSet<string> fileReplace = new HashSet<string>(StringComparer.OrdinalIgnoreCase);  // queued during a run with "Replace the original files" on
@@ -97,6 +101,7 @@ namespace EncodeMediaGui
         private TextBox txtKbps;
         private bool syncingQuality;
         private ChoiceList cmbResolution;
+        private ChoiceList cmbHdr;
         private Label lblQualityHint;
 
         private readonly float scale;
@@ -727,6 +732,17 @@ namespace EncodeMediaGui
             cmbResolution.Margin = new Padding(0);
             tips.SetToolTip(cmbResolution, "Maximum picture size of the selected movies (all movies when none is selected). Larger pictures are scaled down to fit; smaller ones are never scaled up.");
             PaneRow(g, KeyLabel("Resolution"), cmbResolution, S(8));
+
+            cmbHdr = new ChoiceList();
+            cmbHdr.Segmented = true;
+            cmbHdr.SetItems(HdrNames, null);
+            cmbHdr.Height = S(32);
+            cmbHdr.SelectedIndex = 0;
+            cmbHdr.SelectedIndexChanged += delegate { OnHdrChosen(); };
+            cmbHdr.Dock = DockStyle.Fill;
+            cmbHdr.Margin = new Padding(0);
+            tips.SetToolTip(cmbHdr, "HDR movies of the selection (all movies when none is selected). Keep all: Dolby Vision, HDR10+ and HDR10 stay. HDR10: Dolby Vision and HDR10+ are left out, for players that show Dolby Vision badly. SDR: converted to normal colours for screens without HDR (slower). Movies that aren't HDR are never changed.");
+            PaneRow(g, KeyLabel("HDR"), cmbHdr, S(8));
 
             cmbEncoder = new ChoiceList();
             cmbEncoder.Segmented = true;
@@ -1636,13 +1652,14 @@ namespace EncodeMediaGui
             ListViewItem item = new ListViewItem(isDir ? OutBase(full) + "  [" + DiscKind(full) + "]" : Path.GetFileName(full));
             fileSize[full] = SizeOf(full);
             item.SubItems.Add(FormatSize(fileSize[full]));
-            item.SubItems.Add(QualityText(defaultQuality, bitrateKbps) + ResSuffix(DefaultRes()));
+            item.SubItems.Add(QualityText(defaultQuality, bitrateKbps) + ResSuffix(DefaultRes()) + HdrSuffix(DefaultHdr()));
             item.SubItems.Add("reading...");
             item.SubItems.Add("reading...");
             item.SubItems.Add("");
             item.SubItems.Add(parentDir);
             fileQuality[full] = defaultQuality;
             fileRes[full] = DefaultRes();
+            fileHdr[full] = DefaultHdr();
             fileKbps[full] = bitrateKbps;
             item.UseItemStyleForSubItems = false;   // lets the Status cell have its own colour
             item.Tag = full;
@@ -1702,7 +1719,7 @@ namespace EncodeMediaGui
                 tracks.Remove((string)it.Tag);
                 fileState.Remove((string)it.Tag);
                 fileQuality.Remove((string)it.Tag);
-                fileRes.Remove((string)it.Tag); fileDelete.Remove((string)it.Tag); fileReplace.Remove((string)it.Tag); fileTitle.Remove((string)it.Tag);
+                fileRes.Remove((string)it.Tag); fileHdr.Remove((string)it.Tag); fileDelete.Remove((string)it.Tag); fileReplace.Remove((string)it.Tag); fileTitle.Remove((string)it.Tag);
                 fileKbps.Remove((string)it.Tag);
                 fileSize.Remove((string)it.Tag); fileActual.Remove((string)it.Tag);
                 lv.Items.Remove(it);
@@ -1719,7 +1736,7 @@ namespace EncodeMediaGui
             tracks.Clear();
             fileState.Clear();
             fileQuality.Clear();
-            fileRes.Clear(); fileDelete.Clear(); fileReplace.Clear(); fileTitle.Clear();
+            fileRes.Clear(); fileHdr.Clear(); fileDelete.Clear(); fileReplace.Clear(); fileTitle.Clear();
             fileKbps.Clear();
             fileSize.Clear(); fileActual.Clear();
             UpdateTotals();
@@ -2256,7 +2273,7 @@ namespace EncodeMediaGui
                 string cSpec = "";
                 if (tracks.TryGetValue(src, out ft) && ft.State == 1) { aSpec = AudioSpec(ft); sSpec = SubSpec(ft); cSpec = ConvertSpec(ft); }
                 // path <TAB> audio <TAB> subtitles <TAB> audio to convert <TAB> quality preset
-                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (chkDelete.Checked ? "delete" : "keep") + "\t" + (chkReplace.Checked ? "replace" : "") + "\t" + TitleSpec(src) + "\t" + SubFileSpec(ft));
+                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (chkDelete.Checked ? "delete" : "keep") + "\t" + (chkReplace.Checked ? "replace" : "") + "\t" + TitleSpec(src) + "\t" + SubFileSpec(ft) + "\t" + HdrKeys[HdrOf(src)]);
             }
             if (queued.Count == 0)
             {
@@ -2323,6 +2340,7 @@ namespace EncodeMediaGui
             args.Append(" -OutputFolder ").Append(Quote(outDir));
             args.Append(" -Quality ").Append(QualitySpec(defaultQuality, bitrateKbps));
             args.Append(" -Resolution ").Append(ResolutionKeys[Math.Max(0, cmbResolution.SelectedIndex)]);
+            args.Append(" -Hdr ").Append(HdrRunKeys[DefaultHdr()]);
             args.Append(" -Encoder ").Append(EncoderKeys[Math.Max(0, cmbEncoder.SelectedIndex)]);
             if (!chkDelete.Checked) args.Append(" -KeepSource");
             if (defRecycle) args.Append(" -RecycleSource");
@@ -2456,7 +2474,7 @@ namespace EncodeMediaGui
                 string aSpec = "", sSpec = "", cSpec = "";
                 if (ft != null && ft.State == 1) { aSpec = AudioSpec(ft); sSpec = SubSpec(ft); cSpec = ConvertSpec(ft); }
                 queued.Add(src);
-                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (fileDelete.Contains(src) ? "delete" : "keep") + "\t" + (fileReplace.Contains(src) ? "replace" : "") + "\t" + TitleSpec(src) + "\t" + SubFileSpec(ft));
+                paths.Add(src + "\t" + aSpec + "\t" + sSpec + "\t" + cSpec + "\t" + QualitySpecOf(src) + "\t" + ResolutionKeys[ResOf(src)] + "\t" + (fileDelete.Contains(src) ? "delete" : "keep") + "\t" + (fileReplace.Contains(src) ? "replace" : "") + "\t" + TitleSpec(src) + "\t" + SubFileSpec(ft) + "\t" + HdrKeys[HdrOf(src)]);
             }
             if (queued.Count == 0) return false;
             string outDir = txtOut.Text.Trim().Trim(new char[] { '"' });
@@ -3502,7 +3520,7 @@ namespace EncodeMediaGui
             string path = (string)it.Tag;
             fileQuality[path] = q;
             if (q == AvgBitrate) fileKbps[path] = bitrateKbps;
-            it.SubItems[ColQuality].Text = QualityText(q, KbpsOf(path)) + ResSuffix(ResOf(path));
+            it.SubItems[ColQuality].Text = QualityText(q, KbpsOf(path)) + ResSuffix(ResOf(path)) + HdrSuffix(HdrOf(path));
         }
 
         private void OnQualityChosen()
@@ -3551,13 +3569,43 @@ namespace EncodeMediaGui
                 string path = (string)it.Tag;
                 if (IsLocked(path)) continue;
                 fileRes[path] = r;
-                it.SubItems[ColQuality].Text = QualityText(QualityOf(path), KbpsOf(path)) + ResSuffix(r);
+                it.SubItems[ColQuality].Text = QualityText(QualityOf(path), KbpsOf(path)) + ResSuffix(r) + HdrSuffix(HdrOf(path));
                 n++;
             }
             if (n > 0) SetStatus("Resolution " + ResolutionKeys[r] + " set for " + n + (sel ? " selected file(s)" : IsRunning() ? " file(s) not in the running encode" : " file(s)") +
                 (IsRunning() && sel ? " (files being encoded keep theirs)." : "."), false);
             RefreshSizes();
             SaveSettings();
+        }
+
+        // ---- HDR per file (keep all / HDR10 / SDR), set like the resolution
+        private int DefaultHdr() { return cmbHdr == null ? 0 : Math.Max(0, cmbHdr.SelectedIndex); }
+
+        private int HdrOf(string path)
+        {
+            int h;
+            return fileHdr.TryGetValue(path, out h) ? h : DefaultHdr();
+        }
+
+        private static string HdrSuffix(int h) { return h == 0 ? "" : " · " + HdrNames[h]; }
+
+        private void OnHdrChosen()
+        {
+            if (syncingQuality || loadingSettings) return;
+            int h = DefaultHdr();
+            int n = 0;
+            bool sel = lv.SelectedItems.Count > 0;
+            foreach (ListViewItem it in (sel ? (System.Collections.IEnumerable)lv.SelectedItems : lv.Items))
+            {
+                string path = (string)it.Tag;
+                if (IsLocked(path)) continue;
+                fileHdr[path] = h;
+                it.SubItems[ColQuality].Text = QualityText(QualityOf(path), KbpsOf(path)) + ResSuffix(ResOf(path)) + HdrSuffix(h);
+                n++;
+            }
+            if (n > 0) SetStatus("HDR: " + HdrNames[h] + " set for " + n + (sel ? " selected file(s)" : IsRunning() ? " file(s) not in the running encode" : " file(s)") +
+                (h == 2 ? ". HDR movies are converted to SDR, which is slower; other movies aren't changed." : h == 1 ? ". Dolby Vision is left out of those movies; the HDR10 picture stays." : "."), false);
+            lv.Invalidate();
         }
 
         // Typing in the kbps box: applies to the same files as the quality list (selected, or all).
@@ -3582,6 +3630,7 @@ namespace EncodeMediaGui
                 string path = (string)lv.SelectedItems[0].Tag;
                 cmbQuality.SelectedIndex = QualityOf(path);
                 cmbResolution.SelectedIndex = ResOf(path);
+                cmbHdr.SelectedIndex = HdrOf(path);
                 if (QualityOf(path) == AvgBitrate) { bitrateKbps = KbpsOf(path); txtKbps.Text = bitrateKbps.ToString(); }
             }
             finally { syncingQuality = false; }
@@ -3751,24 +3800,6 @@ namespace EncodeMediaGui
         private Label lblUsageLimit;
         private UsageMeter usage;
         private int defLimit = 100;                  // Settings: the share of the PC an encode may use (50-100; 100 = no limit)
-        private bool defLimitAway;                   // Settings: the limit only while someone uses the PC
-        private bool userAway;                       // no mouse or keyboard for AwayMs
-        private const int AwayMs = 5 * 60 * 1000;
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct LastInputInfo { public uint cbSize, dwTime; }
-        [DllImport("user32.dll")]
-        private static extern bool GetLastInputInfo(ref LastInputInfo info);
-
-        private static uint IdleMs()
-        {
-            LastInputInfo li = new LastInputInfo();
-            li.cbSize = (uint)Marshal.SizeOf(typeof(LastInputInfo));
-            return GetLastInputInfo(ref li) ? unchecked((uint)Environment.TickCount - li.dwTime) : 0;
-        }
-
-        // the limit in force now: none while away, if Settings says so
-        private int EffectiveLimit() { return defLimitAway && userAway ? 100 : defLimit; }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct MemoryStatusEx
@@ -3829,32 +3860,147 @@ namespace EncodeMediaGui
                     totalGb = m.ullTotalPhys / 1073741824.0;
                     used = (m.ullTotalPhys - m.ullAvailPhys) / 1073741824.0;
                 }
-                float gpu = SampleGpu();
-                bool away = IdleMs() >= AwayMs;
+                float[] gpu = SampleGpu();
                 if (!IsHandleCreated || IsDisposed) return;
+                string[] names = gpuNames;
                 BeginInvoke(new MethodInvoker(delegate
                 {
-                    if (usage != null) usage.SetValues(cpu, used, totalGb, gpu);
-                    if (away != userAway) { userAway = away; if (defLimitAway && defLimit < 100) ApplyLimitNow(); }
+                    if (usage == null) return;
+                    usage.SetValues(cpu, used, totalGb, gpu, names);
+                    if (!gpuTipSet && gpuFull != null)
+                    {
+                        gpuTipSet = true;
+                        tips.SetToolTip(usage, "How busy the whole PC is (other programs too). A GPU bar shows the busiest part of that graphics card, as in Task Manager" +
+                            (gpuFull.Length > 0 ? " (" + string.Join(", ", gpuFull) + ")" : "") + ". Purple below 70%, yellow up to 90%, red above.");
+                    }
                 }));
+
             }
             catch { }
             finally { Interlocked.Exchange(ref usageBusy, 0); }
         }
 
-        // The busiest GPU engine (3D, video decode / encode, copy...), all programs added up: what Task Manager shows.
-        // Intel Quick Sync encodes on the 3D and video engines, NVENC on its own encode engine. -1: not known yet,
-        // -2: this PC has no GPU counters.
-        private float SampleGpu()
+        // ---- graphics cards: their names and adapter ids (LUIDs) from DXGI, so the GPU counters can be split per card
+        private sealed class GpuCard { public string Luid, Name, Full; public uint Vendor; }
+        private List<GpuCard> gpuCards;
+        private string[] gpuNames = { "GPU" }, gpuFull;
+        private bool gpuTipSet;
+
+        [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDXGIFactory1
         {
-            if (gpuFailed) return -2;
+            void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+            void EnumAdapters(); void MakeWindowAssociation(); void GetWindowAssociation(); void CreateSwapChain(); void CreateSoftwareAdapter();
+            [PreserveSig] int EnumAdapters1(uint index, out IDXGIAdapter1 adapter);
+        }
+
+        [ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDXGIAdapter1
+        {
+            void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+            void EnumOutputs(); void GetDesc(); void CheckInterfaceSupport();
+            [PreserveSig] int GetDesc1(out DxgiAdapterDesc1 desc);
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DxgiAdapterDesc1
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
+            public uint VendorId, DeviceId, SubSysId, Revision;
+            public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+            public uint LuidLow;
+            public int LuidHigh;
+            public uint Flags;
+        }
+
+        [DllImport("dxgi.dll")]
+        private static extern int CreateDXGIFactory1(ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IDXGIFactory1 factory);
+
+        // The real graphics cards; software and Microsoft adapters (Basic Render, Remote Desktop) are left out. Named by
+        // maker ("Intel", "NVIDIA", "AMD"), numbered when two share one; a single card is just "GPU".
+        private static List<GpuCard> FindGpuCards()
+        {
+            List<GpuCard> cards = new List<GpuCard>();
+            try
+            {
+                Guid iid = typeof(IDXGIFactory1).GUID;
+                IDXGIFactory1 fac;
+                if (CreateDXGIFactory1(ref iid, out fac) != 0 || fac == null) return cards;
+                try
+                {
+                    for (uint i = 0; i < 16; i++)
+                    {
+                        IDXGIAdapter1 a;
+                        if (fac.EnumAdapters1(i, out a) != 0 || a == null) break;   // no more adapters
+                        try
+                        {
+                            DxgiAdapterDesc1 d;
+                            if (a.GetDesc1(out d) != 0) continue;
+                            if ((d.Flags & 2) != 0 || d.VendorId == 0x1414) continue;   // DXGI_ADAPTER_FLAG_SOFTWARE, Microsoft
+                            string luid = "0x" + ((uint)d.LuidHigh).ToString("x8") + "_0x" + d.LuidLow.ToString("x8");
+                            bool seen = false;
+                            foreach (GpuCard c in cards) if (c.Luid == luid) seen = true;
+                            if (seen) continue;
+                            GpuCard g = new GpuCard();
+                            g.Luid = luid;
+                            g.Full = (d.Description ?? "").Trim();
+                            g.Vendor = d.VendorId;
+                            cards.Add(g);
+                        }
+                        finally { Marshal.ReleaseComObject(a); }
+                    }
+                }
+                finally { Marshal.ReleaseComObject(fac); }
+            }
+            catch { }
+            NameCards(cards);
+            return cards;
+        }
+
+        private static void NameCards(List<GpuCard> cards)
+        {
+            foreach (GpuCard g in cards)
+            {
+                g.Name = g.Vendor == 0x10DE ? "NVIDIA" : g.Vendor == 0x8086 ? "Intel" : g.Vendor == 0x1002 ? "AMD" : g.Full.Split(' ')[0];
+                if (g.Name.Length == 0 || g.Name.Length > 10) g.Name = "GPU";
+            }
+            Dictionary<string, int> count = new Dictionary<string, int>(), used = new Dictionary<string, int>();
+            foreach (GpuCard g in cards) { int n; count.TryGetValue(g.Name, out n); count[g.Name] = n + 1; }
+            foreach (GpuCard g in cards)
+                if (count[g.Name] > 1) { int n; used.TryGetValue(g.Name, out n); used[g.Name] = ++n; g.Name += " " + n; }
+            if (cards.Count == 1) cards[0].Name = "GPU";
+        }
+
+        // Per card: its busiest engine (3D, video decode / encode, copy...), all programs added up, as Task Manager
+        // shows it. Intel Quick Sync works on the 3D and video engines, NVENC on its own encode engine. Without the
+        // DXGI list there is one value, the busiest engine of all. -1: not known yet, -2: no GPU counters on this PC.
+        private float[] SampleGpu()
+        {
+            if (gpuCards == null) gpuCards = FindGpuCards();
+            float[] r = new float[gpuNames.Length];
+            if (gpuFailed) { for (int i = 0; i < r.Length; i++) r[i] = -2; return r; }
             try
             {
                 if (gpuCat == null) gpuCat = new PerformanceCounterCategory("GPU Engine");
                 InstanceDataCollection util = gpuCat.ReadCategory()["utilization percentage"];
-                if (util == null) { gpuFailed = true; return -2; }
+                if (util == null) { gpuFailed = true; return SampleGpu(); }
+                if (gpuFull == null)
+                {
+                    // DXGI can list a card twice (a copy for Remote Desktop); only cards with engines in the counters count
+                    List<GpuCard> real = new List<GpuCard>();
+                    foreach (GpuCard g in gpuCards)
+                        foreach (InstanceData d in util.Values)
+                            if (d.InstanceName.IndexOf("_luid_" + g.Luid + "_", StringComparison.OrdinalIgnoreCase) >= 0) { real.Add(g); break; }
+                    gpuCards = real;
+                    NameCards(gpuCards);
+                    List<string> names = new List<string>(), full = new List<string>();
+                    foreach (GpuCard g in gpuCards) { names.Add(g.Name); full.Add(g.Full); }
+                    gpuNames = names.Count > 0 ? names.ToArray() : new string[] { "GPU" };
+                    gpuFull = full.ToArray();
+                    r = new float[gpuNames.Length];
+                }
                 Dictionary<string, CounterSample> now = new Dictionary<string, CounterSample>();
-                Dictionary<string, float> engines = new Dictionary<string, float>();
+                Dictionary<string, float> engines = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
                 foreach (InstanceData d in util.Values)
                 {
                     now[d.InstanceName] = d.Sample;
@@ -3862,32 +4008,38 @@ namespace EncodeMediaGui
                     if (gpuLast == null || !gpuLast.TryGetValue(d.InstanceName, out old)) continue;
                     float v = CounterSample.Calculate(old, d.Sample);
                     if (!(v > 0)) continue;
-                    // pid_<n>_luid_..._eng_<n>_engtype_<type>: one engine, used by one program
-                    int at = d.InstanceName.IndexOf("_luid_", StringComparison.Ordinal);
-                    string engine = at >= 0 ? d.InstanceName.Substring(at) : d.InstanceName;
+                    // pid_<n>_luid_<high>_<low>_phys_<n>_eng_<n>_engtype_<type>: one engine of one card, used by one program
+                    int at = d.InstanceName.IndexOf("_luid_", StringComparison.OrdinalIgnoreCase);
+                    string engine = at >= 0 ? d.InstanceName.Substring(at + 6) : d.InstanceName;
                     float sum;
                     engines.TryGetValue(engine, out sum);
                     engines[engine] = sum + v;
                 }
                 bool first = gpuLast == null;
                 gpuLast = now;
-                if (first) return -1;
-                float max = 0;
-                foreach (float v in engines.Values) max = Math.Max(max, v);
-                return Math.Min(100f, max);
+                if (first) { for (int i = 0; i < r.Length; i++) r[i] = -1; return r; }
+                foreach (KeyValuePair<string, float> e in engines)
+                {
+                    int idx = 0;
+                    if (gpuCards.Count > 0)
+                    {
+                        idx = -1;
+                        for (int i = 0; i < gpuCards.Count; i++)
+                            if (e.Key.StartsWith(gpuCards[i].Luid + "_", StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
+                        if (idx < 0) continue;   // a virtual adapter
+                    }
+                    r[idx] = Math.Max(r[idx], Math.Min(100f, e.Value));
+                }
+                return r;
             }
-            catch { gpuFailed = true; return -2; }
+            catch { gpuFailed = true; for (int i = 0; i < r.Length; i++) r[i] = -2; return r; }
         }
-
         private void ShowUsageLimit()
         {
             if (usage == null) return;
-            usage.Limit = EffectiveLimit();
-            bool lifted = defLimit < 100 && EffectiveLimit() >= 100;
-            lblUsageLimit.Text = defLimit >= 100 ? "" : lifted ? "no limit while away" : "limit " + defLimit + "%";
-            tips.SetToolTip(lblUsageLimit, defLimit >= 100 ? "" : lifted
-                ? "Nobody has used the mouse or keyboard for 5 minutes, so encodes run at full speed. The " + defLimit + "% limit comes back when you do."
-                : "Encodes use at most " + defLimit + "% of the CPU and GPU (Settings, Limit encoding). The white line on the bars marks it." + (defLimitAway ? " It is lifted after 5 minutes without mouse or keyboard." : ""));
+            usage.Limit = defLimit;
+            lblUsageLimit.Text = defLimit < 100 ? "limit " + defLimit + "%" : "";
+            tips.SetToolTip(lblUsageLimit, defLimit < 100 ? "Encodes use at most " + defLimit + "% of the CPU and GPU (Settings, Limit encoding). The white line on the bars marks it." : "");
             usage.Invalidate();
         }
 
@@ -3905,7 +4057,7 @@ namespace EncodeMediaGui
 
         private void StartLimit(Process p)
         {
-            limitNow = EffectiveLimit();
+            limitNow = defLimit;
             gpuStep = false;
             jobOk = false;
             try
@@ -3939,7 +4091,7 @@ namespace EncodeMediaGui
         // after Save in Settings: the new limit, also for the encode that is running
         private void ApplyLimitNow()
         {
-            limitNow = EffectiveLimit();
+            limitNow = defLimit;
             if (jobOk && !SetCpuCap(limitNow)) jobOk = false;
             ShowUsageLimit();
         }
@@ -4316,6 +4468,7 @@ namespace EncodeMediaGui
             {
                 int q = QualityOf(path);
                 meta = (q == AvgBitrate ? KbpsOf(path) + " kbps" : QualityKeysText[q]) + ", " + ResolutionKeys[ResOf(path)];
+                if (HdrOf(path) > 0) meta += ", " + HdrNames[HdrOf(path)];
                 if (ft.State == 1)
                 {
                     meta += ", audio " + it.SubItems[ColAudio].Text;
@@ -4497,7 +4650,7 @@ namespace EncodeMediaGui
         // Used when the app starts (quality, resolution, what to keep, save location, log) and when movies are added
         // (which tracks are ticked). Changes in the main window apply to that session only.
         private bool defTickAudio, defTickSubs, defAlwaysLog, defReplace, defRecycle = true, defUpdateCheck;
-        private int defQuality = 2, defKbps = 9000, defRes;
+        private int defQuality = 2, defKbps = 9000, defRes, defHdr;
         private bool defKeepTags, defKeepChapters, defKeepCover, defKeepNames;
         private string defOutput = "";
         private bool defDeleteOldLogs, defCrop = true;
@@ -4663,6 +4816,22 @@ namespace EncodeMediaGui
             r.Margin = new Padding(0);
             c2.Controls.Add(r);
 
+            c2.Controls.Add(SectionLabel("HDR and Dolby Vision"));
+            ChoiceList hdr = new ChoiceList();
+            hdr.Segmented = true;
+            hdr.SetItems(HdrNames, null);
+            hdr.SelectedIndex = defHdr;
+            hdr.Dock = DockStyle.Fill;
+            hdr.Margin = new Padding(0);
+            c2.Controls.Add(hdr);
+            Label hdrHint = new Label();
+            hdrHint.Text = "Keep all: Dolby Vision, HDR10+ and HDR10 stay. HDR10: Dolby Vision is left out, for players that show it badly. SDR: converted for screens without HDR (slower). Movies without HDR are never changed.";
+            hdrHint.Tag = "faint";
+            hdrHint.AutoSize = true;
+            hdrHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
+            hdrHint.Margin = new Padding(0, S(4), 0, 0);
+            c2.Controls.Add(hdrHint);
+
             c2.Controls.Add(SectionLabel("Encoder"));
             ChoiceList enc = new ChoiceList();
             enc.Segmented = true;
@@ -4709,12 +4878,9 @@ namespace EncodeMediaGui
             showLimit();
             sLimit.ValueChanged += delegate { showLimit(); };
             limitBlock.Add(sLimit);
-            ToggleSwitch tAway = Toggle("Only while I'm using the PC");
-            tAway.Checked = defLimitAway;
-            tAway.Margin = new Padding(0, S(4), 0, 0);
-            limitBlock.Add(tAway);
+
             Label limHint = new Label();
-            limHint.Text = "Keeps the PC usable while it encodes. A lower limit makes encodes slower: at 50% they take about twice as long. With the switch on, encodes run at full speed after 5 minutes without mouse or keyboard, and the limit comes back when you do. Applies right away, also to a running encode.";
+            limHint.Text = "Keeps the PC usable while it encodes. A lower limit makes encodes slower: at 50% they take about twice as long. Applies right away, also to an encode that is running.";
             limHint.Tag = "faint";
             limHint.AutoSize = true;
             limHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
@@ -4812,21 +4978,21 @@ namespace EncodeMediaGui
             recHint.Margin = new Padding(0, 0, 0, S(4));
             c3.Controls.Add(recHint);
 
-            c2.Controls.Add(SectionLabel("Updates"));
+            c1.Controls.Add(SectionLabel("Updates"));
             ToggleSwitch tUpd = Toggle("Check for updates when the app starts");
             tUpd.Checked = defUpdateCheck;
-            c2.Controls.Add(tUpd);
+            c1.Controls.Add(tUpd);
             FlatBtn bCheck = SmallBtn("Check now");
             bCheck.Margin = new Padding(0, S(2), 0, 0);
             bCheck.Click += delegate { CheckForUpdates(true); };
-            c2.Controls.Add(bCheck);
+            c1.Controls.Add(bCheck);
             Label updHint = new Label();
             updHint.Text = "Asks github.com for the number of the latest version. Nothing else is sent, and nothing is downloaded or installed by itself.";
             updHint.Tag = "faint";
             updHint.AutoSize = true;
             updHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
             updHint.Margin = new Padding(0, S(4), 0, S(4));
-            c2.Controls.Add(updHint);
+            c1.Controls.Add(updHint);
 
             c3.Controls.Add(SectionLabel("Log"));
             ToggleSwitch tLog = Toggle("Always show the log");
@@ -4890,6 +5056,7 @@ namespace EncodeMediaGui
                 defQuality = Math.Max(0, q.SelectedIndex);
                 if (int.TryParse(tk.Text.Trim(), out k) && k >= 500 && k <= 80000) defKbps = k;
                 defRes = Math.Max(0, r.SelectedIndex);
+                defHdr = Math.Max(0, hdr.SelectedIndex);
                 defEncoder = Math.Max(0, enc.SelectedIndex);
                 defAudioOut = Math.Max(0, aud.SelectedIndex);
                 defKeepTags = kTags.Checked;
@@ -4901,7 +5068,6 @@ namespace EncodeMediaGui
                 defDeleteOldLogs = tOldLogs.Checked;
                 defCrop = tCrop.Checked;
                 defLimit = sLimit.Value;
-                defLimitAway = tAway.Checked;
                 defReplace = tReplace.Checked;
                 defRecycle = tRecycle.Checked;
                 defUpdateCheck = tUpd.Checked;
@@ -4961,6 +5127,7 @@ namespace EncodeMediaGui
                     cmbQuality.SelectedIndex = defQuality;
                     kbpsBox.Visible = defQuality == AvgBitrate;
                     cmbResolution.SelectedIndex = defRes;
+                    cmbHdr.SelectedIndex = defHdr;
                 }
                 if (!IsRunning())
                 {
@@ -5037,6 +5204,7 @@ namespace EncodeMediaGui
                     }
                     else if (key == "DefBitrate") { int k; if (int.TryParse(val, out k) && k >= 500 && k <= 80000) defKbps = k; }
                     else if (key == "DefResolution") { int idx = Array.IndexOf(ResolutionKeys, val); if (idx >= 0) defRes = idx; }
+                    else if (key == "DefHdr") { int idx = Array.IndexOf(HdrKeys, val); if (idx >= 0) defHdr = idx; }
                     else if (key == "DefKeepTags") defKeepTags = val == "1";
                     else if (key == "DefKeepChapters") defKeepChapters = val == "1";
                     else if (key == "DefKeepCover") defKeepCover = val == "1";
@@ -5051,7 +5219,6 @@ namespace EncodeMediaGui
                     else if (key == "DeleteOldLogs") defDeleteOldLogs = val == "1";
                     else if (key == "DefSubLang") { string l = NormalizeLang(val); defSubLang = l == null || l == "und" ? "" : l; }
                     else if (key == "RemoveBlackBars") defCrop = val != "0";
-                    else if (key == "UsageLimitAway") defLimitAway = val == "1";
                     else if (key == "UsageLimit") { int lim; if (int.TryParse(val, out lim)) defLimit = Math.Max(50, Math.Min(100, (int)Math.Round(lim / 5.0) * 5)); }
                 }
                 // settings from before the Settings window: the last choices become the defaults
@@ -5095,6 +5262,7 @@ namespace EncodeMediaGui
                     "DefQuality=" + (defQuality == AvgBitrate ? "Bitrate" : QualityKeys[defQuality]),
                     "DefBitrate=" + defKbps,
                     "DefResolution=" + ResolutionKeys[defRes],
+                    "DefHdr=" + HdrKeys[defHdr],
                     "DefKeepTags=" + (defKeepTags ? "1" : "0"),
                     "DefKeepChapters=" + (defKeepChapters ? "1" : "0"),
                     "DefKeepCover=" + (defKeepCover ? "1" : "0"),
@@ -5109,8 +5277,7 @@ namespace EncodeMediaGui
                     "DeleteOldLogs=" + (defDeleteOldLogs ? "1" : "0"),
                     "RemoveBlackBars=" + (defCrop ? "1" : "0"),
                     "DefSubLang=" + defSubLang,
-                    "UsageLimit=" + defLimit,
-                    "UsageLimitAway=" + (defLimitAway ? "1" : "0")
+                    "UsageLimit=" + defLimit
                 };
                 File.WriteAllLines(file, lines, Encoding.UTF8);
             }
@@ -5675,22 +5842,34 @@ namespace EncodeMediaGui
     // A white line on the CPU and GPU bars marks the limit from Settings.
     internal sealed class UsageMeter : Control
     {
-        private float cpu = -1, gpu = -1;
+        private float cpu = -1;
+        private float[] gpu = { -1 };
+        private string[] gpuNames = { "GPU" };
         private double ramUsed, ramTotal;
         public int Limit = 100;
 
         public UsageMeter()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Height = Ui.S(3 * 20 + 2 * 7);
+            Height = WantHeight(3);
         }
 
-        public void SetValues(float cpuPct, double used, double total, float gpuPct)
+        // three rows at full size; with more graphics cards the rows get a little lower so they still fit the pane
+        private static int RowH(int rows) { return Ui.S(rows <= 3 ? 20 : 18); }
+        private static int Gap(int rows) { return Ui.S(rows <= 3 ? 7 : 5); }
+        private static int WantHeight(int rows) { return rows * RowH(rows) + (rows - 1) * Gap(rows); }
+
+        public void SetValues(float cpuPct, double used, double total, float[] gpuPct, string[] names)
         {
             cpu = cpuPct;
             ramUsed = used;
             ramTotal = total;
-            gpu = gpuPct;
+            gpu = gpuPct ?? new float[] { -1 };
+            if (names != null && names.Length > 0)
+            {
+                if (names.Length != gpuNames.Length) Height = WantHeight(2 + names.Length);
+                gpuNames = names;
+            }
             Invalidate();
         }
 
@@ -5702,17 +5881,22 @@ namespace EncodeMediaGui
             g.Clear(back);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             float ram = ramTotal > 0 ? (float)(ramUsed / ramTotal * 100) : -1;
-            Row(g, back, 0, "CPU", cpu, cpu < 0 ? "–" : Math.Round(cpu) + "%", true);
-            Row(g, back, 1, "RAM", ram, ramTotal > 0 ? ramUsed.ToString("0.0") + " / " + ramTotal.ToString("0") + " GB" : "–", false);
-            Row(g, back, 2, "GPU", gpu, gpu == -2 ? "n/a" : gpu < 0 ? "–" : Math.Round(gpu) + "%", true);
+            int rows = 2 + gpuNames.Length;
+            Row(g, back, rows, 0, "CPU", cpu, cpu < 0 ? "–" : Math.Round(cpu) + "%", true);
+            Row(g, back, rows, 1, "RAM", ram, ramTotal > 0 ? ramUsed.ToString("0.0") + " / " + ramTotal.ToString("0") + " GB" : "–", false);
+            for (int k = 0; k < gpuNames.Length; k++)
+            {
+                float v = k < gpu.Length ? gpu[k] : -1;
+                Row(g, back, rows, 2 + k, gpuNames[k], v, v == -2 ? "n/a" : v < 0 ? "–" : Math.Round(v) + "%", true);
+            }
         }
 
-        private void Row(Graphics g, Color back, int i, string name, float pct, string text, bool limitLine)
+        private void Row(Graphics g, Color back, int rows, int i, string name, float pct, string text, bool limitLine)
         {
             Palette p = Ui.P;
             bool dark = p == Palette.Dark;
-            int h = Ui.S(20), rad = Ui.S(4);
-            Rectangle r = new Rectangle(0, i * (h + Ui.S(7)), Width - 1, h);
+            int h = RowH(rows), rad = Ui.S(4);
+            Rectangle r = new Rectangle(0, i * (h + Gap(rows)), Width - 1, h);
             Ui.Fill(g, r, rad, Ui.Mix(p.Track, back, dark ? 0.55f : 0.6f));
             Color c = pct > 90 ? p.Bad : pct >= 70 ? p.Caution : p.Accent;
             if (pct > 0)

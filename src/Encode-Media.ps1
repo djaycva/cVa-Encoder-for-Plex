@@ -63,6 +63,11 @@
 
 .PARAMETER NoCrop
     Keep black bars. By default bars found at every one of 6 points in the film are cropped away.
+.PARAMETER Hdr
+    Keep (default): Dolby Vision, HDR10+ and HDR10 are kept as they are. HDR10: Dolby Vision (and HDR10+) are left
+    out and the HDR10 picture is kept, for players that show Dolby Vision badly. SDR: HDR is converted to normal
+    (BT.709) colours by tone mapping, for screens without HDR; this is done on the CPU and slows the encode down.
+    Dolby Vision profile 5 has no HDR10 picture underneath and is always kept. SDR sources are never changed.
 .PARAMETER RecycleSource
     Deleted sources go to the Recycle Bin instead of being deleted permanently. Where the Recycle Bin can't take a file
     (network or removable drives, Recycle Bin off or too small) the source is kept.
@@ -88,7 +93,7 @@
     With -InputFile: print the audio (TRACK|...) and subtitle (SUB|...) tracks of that file (used by EncodeMedia.exe) and exit.
 
 .NOTES
-    A FileList line may be:  path<TAB>audio tracks<TAB>subtitle tracks<TAB>audio tracks to convert (source track numbers, each optionally with :eac3 or :aac, default eac3; e.g. 1:aac,3)<TAB>quality preset<TAB>resolution (1080p or 720p)<TAB>delete or keep (the source after a verified encode; overrides -KeepSource)<TAB>replace (put the result where the source is, see -ReplaceSource)<TAB>disc title number (0 or empty = the main title)<TAB>subtitle files to add (path*language*forced, several separated by |; e.g. D:\Film.en.srt*en*0)
+    A FileList line may be:  path<TAB>audio tracks<TAB>subtitle tracks<TAB>audio tracks to convert (source track numbers, each optionally with :eac3 or :aac, default eac3; e.g. 1:aac,3)<TAB>quality preset<TAB>resolution (1080p or 720p)<TAB>delete or keep (the source after a verified encode; overrides -KeepSource)<TAB>replace (put the result where the source is, see -ReplaceSource)<TAB>disc title number (0 or empty = the main title)<TAB>subtitle files to add (path*language*forced, several separated by |; e.g. D:\Film.en.srt*en*0)<TAB>HDR (keep, hdr10 or sdr; see -Hdr)
     Inputs may also be Blu-ray / DVD folders (holding BDMV or VIDEO_TS) and .iso images: the main title is copied losslessly to an MKV
     in the temp folder and then encoded. Copy-protected (encrypted) discs can't be read.
     Subtitle tracks: empty = keep all, numbers (1 = first subtitle track) and/or language codes, or "none" = keep no subtitles.
@@ -120,6 +125,7 @@ param(
     [switch]$KeepCover,
     [switch]$KeepTrackNames,
     [switch]$NoCrop,
+    [ValidateSet('Keep', 'HDR10', 'SDR')][string]$Hdr = 'Keep',
     [ValidateSet('Copy', 'Eac3', 'Aac')][string]$AudioMode = 'Copy',
     [string]$AudioTracks = '',
     [switch]$ListAudio,
@@ -221,6 +227,8 @@ $DefaultPreset = 'High'
 $VideoExtensions = @('.mkv', '.mp4', '.mov', '.iso')
 $DecoderMap      = @{ hevc = 'hevc_qsv'; h264 = 'h264_qsv'; mpeg2video = 'mpeg2_qsv'; vp9 = 'vp9_qsv'; av1 = 'av1_qsv' }
 $Hdr10Tags       = @('-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc', '-color_range', 'tv')
+$Sdr709Tags      = @('-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv')
+$StripDvArgs     = @('-bsf:v', 'dovi_rpu=strip=1')   # removes Dolby Vision metadata an encoder would carry over
 
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:LogFile   = $null
@@ -229,6 +237,8 @@ $script:EncodeQuality = 15          # the number for the active encoder, set per
 $script:QualityName   = 'High'
 $script:FileQuality   = @{}          # full path (lower case) -> quality preset from the file list
 $script:FileRes       = @{}          # full path (lower case) -> 1080p / 720p from the file list
+$script:FileHdr       = @{}          # full path (lower case) -> keep / hdr10 / sdr from the file list
+$script:DropDv        = $false      # this file: leave its Dolby Vision metadata out
 $script:FileDelete    = @{}          # full path (lower case) -> $true / $false: delete the source after a verified encode
 $script:RunDelete     = $true        # the run's delete choice (after -KeepSource)
 $script:FileReplace   = @{}          # full path (lower case) -> $true: put the result where the source was (after verifying it)
@@ -553,9 +563,15 @@ function Get-FilterPlan {
         $swScale = "scale=w=${w}:h=${h}:flags=lanczos,"
     }
 
+    # HDR to SDR (see -Hdr): to linear light, tone mapped (Hable) into BT.709, after the crop and the scaling
+    $tm = 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,'
+
     return [pscustomobject]@{
         ScaledTo = $scaledTo
         Crop     = $Crop
+        Sdr      = $false
+        SdrVf    = "${swPre}${swScale}${tm}format=yuv420p10le"
+        SdrVfQsv = "${swPre}${swScale}${tm}format=p010le"
         QsvVf10  = 'vpp_qsv=' + ((@($vppArgs) + 'format=p010le') -join ':')
         QsvVf8   = $qsvVf8
         NvVfCuda = "${cudaPre}scale_cuda=${cudaScale}format=p010le:interp_algo=lanczos"
@@ -1266,6 +1282,18 @@ function Get-EncodeAttempts {
         $list += @{ Label = "${pfx}Encoding video (NVENC, retry with software decoding)"; Pre = @(); Vf = $Plan.NvVfSw; Enc = $full; Tags = $Tags }
         $list += @{ Label = "${pfx}Encoding video (NVENC, retry with basic settings)"; Pre = @(); Vf = $Plan.NvVfSw; Enc = $safe; Tags = $Tags }
     }
+    if ($Plan.Sdr) {
+        # HDR to SDR: decoded and tone mapped on the CPU (the GPU filters can't), then encoded on the chosen encoder
+        $sdr = @()
+        foreach ($a in $list) {
+            if (@($a.Enc) -contains 'main') { continue }   # the 8-bit fallback
+            $vf = $(if ($script:ActiveEncoder -eq 'qsv') { $Plan.SdrVfQsv } else { $Plan.SdrVf })
+            $pre = @()
+            if (@($a.Pre) -contains 'cuda') { $pre = @('-hwaccel', 'cuda') }   # NVIDIA still decodes; the frames come back to the CPU
+            $sdr += @{ Label = ($a.Label -replace ', 10-bit\)', ', 10-bit, HDR to SDR)'); Pre = $pre; Vf = $vf; Enc = $a.Enc; Tags = $a.Tags }
+        }
+        $list = $sdr
+    }
     return $list
 }
 
@@ -1454,6 +1482,8 @@ function Invoke-PlainEncode {
     $tail    = @($aud.Codec) + @('-c:s', 'copy')
     $tags    = @()
     if ($Info.IsHdr) { $tags = $Hdr10Tags }
+    elseif ($Plan.Sdr) { $tags = $Sdr709Tags }
+    if ($script:DropDv) { $tags += $StripDvArgs }
 
     $tail   += @('-f', 'matroska')     # the target is a .part file, so name the format
     $attempts = @(Get-EncodeAttempts -Mode 'plain' -Info $Info -Plan $Plan -Tags $tags)
@@ -1961,6 +1991,30 @@ function Invoke-EncodeFile {
     Write-Info ("Source: codec {0}, {1}x{2}, {3} fps, interlaced {4}, Dolby Vision {5}, DV profile {6}, PQ HDR {7}" -f `
         $info.Codec, $info.Width, $info.Height, $info.Fps, $yn[[bool]$info.Interlaced], $yn[[bool]$info.HasDv], $info.DvProfile, $yn[[bool]$info.IsHdr])
 
+    # ----- HDR: keep, HDR10 only (no Dolby Vision) or SDR -----
+    $hdrMode = $script:Hdr.ToLowerInvariant()
+    if ($script:FileHdr.ContainsKey($qKey)) { $hdrMode = $script:FileHdr[$qKey] }
+    $srcHdr = ($info.IsHdr -or $info.Transfer -eq 'arib-std-b67')   # PQ (HDR10, Dolby Vision) or HLG
+    $toSdr = $false
+    $script:DropDv = $false
+    if ($hdrMode -ne 'keep' -and $info.HasDv -and $info.DvProfile -eq '5') {
+        Write-Info 'Dolby Vision profile 5 has no HDR10 picture underneath, so it is kept as Dolby Vision.'
+        $Ctx.Notes += 'Dolby Vision profile 5 kept; '
+        $hdrMode = 'keep'
+    }
+    if ($hdrMode -eq 'hdr10' -and $info.HasDv) {
+        Write-Info 'HDR10 only: Dolby Vision (and HDR10+) are left out; the HDR10 picture is kept.'
+        $Ctx.Notes += 'Dolby Vision left out (HDR10 only); '
+        $script:DropDv = $true
+    }
+    elseif ($hdrMode -eq 'sdr' -and $srcHdr) {
+        Write-Info 'Converting HDR to SDR (tone mapping on the CPU, so the encode is slower).'
+        $Ctx.Notes += 'HDR converted to SDR; '
+        $script:DropDv = [bool]$info.HasDv
+        $toSdr = $true
+    }
+    Write-Log "HDR: $hdrMode (source HDR $($yn[[bool]$srcHdr]), Dolby Vision $($yn[[bool]$info.HasDv]))"
+
     $spec = $AudioTracks
     $key = $qKey   # per-file choices are keyed by the path in the file list (for a disc: the disc, not its copy)
     if ($script:FileAudio.ContainsKey($key) -and $script:FileAudio[$key]) { $spec = $script:FileAudio[$key] }
@@ -2002,6 +2056,12 @@ function Invoke-EncodeFile {
     }
     $script:CropUsed = [bool]$crop
     $plan = Get-FilterPlan $info $crop
+    if ($toSdr) {
+        $plan.Sdr = $true
+        $info = $info.PSObject.Copy()   # from here on the picture is SDR: no HDR tags, no HDR metadata check
+        $info.IsHdr = $false
+        $info.Transfer = 'bt709'
+    }
     if ($plan.ScaledTo) { Write-Info "Downscaling to $($plan.ScaledTo)"; $Ctx.OutputRes = $plan.ScaledTo }
     elseif ($crop)      { Write-Info 'No scaling needed.'; $Ctx.OutputRes = "$($crop.W)x$($crop.H)" }
     else                { Write-Info 'No scaling needed.'; $Ctx.OutputRes = $Ctx.Resolution }
@@ -2009,7 +2069,7 @@ function Invoke-EncodeFile {
 
 
     # ----- quality number for the preset's bitrate range -----
-    $isDv = ($info.Codec -eq 'hevc' -and $info.HasDv)
+    $isDv = ($info.Codec -eq 'hevc' -and $info.HasDv -and $hdrMode -eq 'keep')
     $canEncode = ($isDv -or $script:ActiveEncoder -ne 'qsv' -or $DecoderMap.ContainsKey($info.Codec))
     $resuming = ($isDv -and (Test-Path -LiteralPath (Join-Path $jobDir 'final.hevc')))
     $script:PredictedMbps = $null
@@ -2513,6 +2573,9 @@ function Get-SelectedFiles {
             if ($parts.Count -gt 9 -and $parts[9].Trim()) {
                 try { $script:FileExtSubs[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = $parts[9].Trim() } catch { }
             }
+            if ($parts.Count -gt 10 -and $parts[10].Trim() -in @('keep', 'hdr10', 'sdr')) {
+                try { $script:FileHdr[[System.IO.Path]::GetFullPath($t).ToLowerInvariant()] = $parts[10].Trim().ToLowerInvariant() } catch { }
+            }
         }
     }
     $seen = @{}
@@ -2566,9 +2629,9 @@ function Invoke-Main {
 
     # an older summary CSV without the Audio/Subtitles columns cannot be appended to cleanly, so set it aside
     if (Test-Path -LiteralPath $CsvFile) {
-        $hdr = ''
-        try { $hdr = [string](Get-Content -LiteralPath $CsvFile -TotalCount 1) } catch { }
-        if ($hdr -and $hdr -notmatch '"Subtitles"') {
+        $csvHead = ''
+        try { $csvHead = [string](Get-Content -LiteralPath $CsvFile -TotalCount 1) } catch { }
+        if ($csvHead -and $csvHead -notmatch '"Subtitles"') {
             $old = Join-Path $LogDir ('encode_summary_old_{0}.csv' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
             try { Move-Item -LiteralPath $CsvFile -Destination $old -Force; Write-Host "The previous summary CSV has a different layout and was renamed to $old" } catch { }
         }
