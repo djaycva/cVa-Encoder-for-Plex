@@ -108,6 +108,9 @@ Before each movie, the presets spend 1-2 minutes encoding short samples. This fi
 ### Settings (your defaults)
 
 **Settings** (top right) opens the window, where you choose what the app starts with:
+
+![Settings window](docs/screenshot-settings.png)
+
 - **Tracks of new movies:** tick all audio tracks and/or all subtitle tracks automatically when a movie is added (otherwise nothing is ticked).
 - **Language of added subtitle files:** a code or name such as *en* or *English*. Every subtitle file you add (with **Add subtitle file** or from a folder) gets this language, and you aren't asked. Leave it empty to be asked for each file; the app then suggests the language from the file name.
 - **Audio of new movies:** *Copy* (passthrough, the default), *E-AC-3* (converts every track that isn't already E-AC-3 or AC-3) or *AAC* (converts every track that isn't already AAC). You can still change each track in the main window.
