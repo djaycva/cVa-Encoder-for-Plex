@@ -107,7 +107,7 @@ Before each movie, the presets spend 1-2 minutes encoding short samples. This fi
 
 ### Settings (your defaults)
 
-**Settings** (top right) opens the window, where you choose what the app starts with:
+**Settings** (top right) opens the window, where you choose what the app starts with. Point at the small ⓘ next to a setting to see what it does.
 
 ![Settings window](docs/screenshot-settings.png)
 

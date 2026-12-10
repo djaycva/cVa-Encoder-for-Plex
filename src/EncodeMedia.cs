@@ -1089,6 +1089,36 @@ namespace EncodeMediaGui
             return l;
         }
 
+        // a section label with an info dot right after it
+        private Control HelpHead(string text, string help, bool first)
+        {
+            FlowLayoutPanel f = new FlowLayoutPanel();
+            f.AutoSize = true;
+            f.WrapContents = false;
+            f.FlowDirection = FlowDirection.LeftToRight;
+            Label l = SectionLabel(text, first);
+            f.Margin = l.Margin;
+            l.Margin = new Padding(0);
+            InfoDot d = new InfoDot();
+            d.Help = help;
+            d.Size = new Size(S(18), Math.Max(S(18), l.PreferredHeight));
+            d.Margin = new Padding(S(3), -S(2), 0, 0);
+            tips.SetToolTip(d, null);
+            f.Controls.Add(l);
+            f.Controls.Add(d);
+            return f;
+        }
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendCueMessage(IntPtr hwnd, int msg, IntPtr w, string l);
+
+        // grey text shown in an empty box (EM_SETCUEBANNER)
+        private static void Placeholder(TextBox tb, string text)
+        {
+            EventHandler set = delegate { SendCueMessage(tb.Handle, 0x1501, IntPtr.Zero, text); };
+            if (tb.IsHandleCreated) set(tb, EventArgs.Empty); else tb.HandleCreated += set;
+        }
+
         // a section label with a small button at the right end of the same line
         private Control HeadRow(Label head, FlatBtn btn)
         {
@@ -4725,7 +4755,7 @@ namespace EncodeMediaGui
             cols.Controls.Add(c3, 2, 0);
             g.Controls.Add(cols);
 
-            c1.Controls.Add(SectionLabel("Tracks of new movies", true));
+            c1.Controls.Add(HelpHead("Tracks of new movies", "Ticked when a movie is added. Otherwise nothing is ticked and you pick the tracks of each movie.", true));
             ToggleSwitch tAudio = Toggle("Tick all audio tracks");
             ToggleSwitch tSubs = Toggle("Tick all subtitle tracks");
             tAudio.Checked = defTickAudio;
@@ -4733,7 +4763,7 @@ namespace EncodeMediaGui
             c1.Controls.Add(tAudio);
             c1.Controls.Add(tSubs);
 
-            c1.Controls.Add(SectionLabel("Language of added subtitle files"));
+            c1.Controls.Add(HelpHead("Language of added subtitle files", "A code or name, such as en or English. Every subtitle file you add gets this language without asking. Leave empty to be asked for each file.", false));
             FieldBox slb = new FieldBox();
             slb.Dock = DockStyle.Fill;
             slb.Height = S(38);
@@ -4744,16 +4774,10 @@ namespace EncodeMediaGui
             tSubLang.Dock = DockStyle.Fill;
             tSubLang.Text = defSubLang.Length > 0 ? LangName(defSubLang) : "";
             slb.Controls.Add(tSubLang);
+            Placeholder(tSubLang, "Ask for each file");
             c1.Controls.Add(slb);
-            Label subLangHint = new Label();
-            subLangHint.Text = "A code or name, such as en or English. Every subtitle file you add gets this language without asking. Leave empty to be asked for each file.";
-            subLangHint.Tag = "faint";
-            subLangHint.AutoSize = true;
-            subLangHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            subLangHint.Margin = new Padding(0, S(4), 0, 0);
-            c1.Controls.Add(subLangHint);
 
-            c1.Controls.Add(SectionLabel("Audio of new movies"));
+            c1.Controls.Add(HelpHead("Audio of new movies", "Copy keeps every track as it is. E-AC-3 converts tracks that aren't E-AC-3 or AC-3; AAC converts tracks that aren't AAC. At most 5.1. Each track can still be changed.", false));
             ChoiceList aud = new ChoiceList();
             aud.Segmented = true;
             aud.SetItems(new string[] { "Copy", "E-AC-3", "AAC" }, null);
@@ -4761,13 +4785,6 @@ namespace EncodeMediaGui
             aud.Dock = DockStyle.Fill;
             aud.Margin = new Padding(0);
             c1.Controls.Add(aud);
-            Label audHint = new Label();
-            audHint.Text = "Copy keeps every track as it is. E-AC-3 converts tracks that aren't E-AC-3 or AC-3; AAC converts tracks that aren't AAC. At most 5.1. Each track can still be changed.";
-            audHint.Tag = "faint";
-            audHint.AutoSize = true;
-            audHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            audHint.Margin = new Padding(0, S(4), 0, 0);
-            c1.Controls.Add(audHint);
 
             c1.Controls.Add(SectionLabel("Quality"));
             ChoiceList q = new ChoiceList();
@@ -4807,7 +4824,7 @@ namespace EncodeMediaGui
             q.SelectedIndexChanged += delegate { kb.Visible = q.SelectedIndex == AvgBitrate; };
             c1.Controls.Add(kb);
 
-            c2.Controls.Add(SectionLabel("Resolution", true));
+            c2.Controls.Add(HelpHead("Resolution", "The largest picture size. Larger pictures are scaled down to fit; smaller ones are never scaled up.", true));
             ChoiceList r = new ChoiceList();
             r.Segmented = true;
             r.SetItems(new string[] { "1080p", "720p" }, null);
@@ -4816,7 +4833,7 @@ namespace EncodeMediaGui
             r.Margin = new Padding(0);
             c2.Controls.Add(r);
 
-            c2.Controls.Add(SectionLabel("HDR and Dolby Vision"));
+            c2.Controls.Add(HelpHead("HDR and Dolby Vision", "Keep all: Dolby Vision, HDR10+ and HDR10 stay. HDR10: Dolby Vision is left out, for players that show it badly. SDR: converted for screens without HDR (slower). Movies without HDR are never changed.", false));
             ChoiceList hdr = new ChoiceList();
             hdr.Segmented = true;
             hdr.SetItems(HdrNames, null);
@@ -4824,15 +4841,8 @@ namespace EncodeMediaGui
             hdr.Dock = DockStyle.Fill;
             hdr.Margin = new Padding(0);
             c2.Controls.Add(hdr);
-            Label hdrHint = new Label();
-            hdrHint.Text = "Keep all: Dolby Vision, HDR10+ and HDR10 stay. HDR10: Dolby Vision is left out, for players that show it badly. SDR: converted for screens without HDR (slower). Movies without HDR are never changed.";
-            hdrHint.Tag = "faint";
-            hdrHint.AutoSize = true;
-            hdrHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            hdrHint.Margin = new Padding(0, S(4), 0, 0);
-            c2.Controls.Add(hdrHint);
 
-            c2.Controls.Add(SectionLabel("Encoder"));
+            c2.Controls.Add(HelpHead("Encoder", "Auto: NVENC (NVIDIA) if it works, else QSV (Intel Quick Sync), else the CPU (x265). The CPU works on any PC but is many times slower.", false));
             ChoiceList enc = new ChoiceList();
             enc.Segmented = true;
             enc.SetItems(EncoderNames, null);
@@ -4840,16 +4850,9 @@ namespace EncodeMediaGui
             enc.Dock = DockStyle.Fill;
             enc.Margin = new Padding(0);
             c2.Controls.Add(enc);
-            Label encHint = new Label();
-            encHint.Text = "Auto: NVENC (NVIDIA) if it works, else QSV (Intel Quick Sync), else the CPU (x265). The CPU works on any PC but is many times slower.";
-            encHint.Tag = "faint";
-            encHint.AutoSize = true;
-            encHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            encHint.Margin = new Padding(0, S(4), 0, 0);
-            c2.Controls.Add(encHint);
 
             List<Control> limitBlock = new List<Control>();   // shown in the third column, after Log
-            limitBlock.Add(SectionLabel("Limit encoding"));
+            limitBlock.Add(HelpHead("Limit encoding", "Keeps the PC usable while it encodes. A lower limit makes encodes slower: at 50% they take about twice as long. Applies right away, also to an encode that is running.", false));
             TableLayoutPanel lg = Grid(2, 1);
             lg.AutoSize = true;
             lg.Dock = DockStyle.Fill;
@@ -4879,27 +4882,14 @@ namespace EncodeMediaGui
             sLimit.ValueChanged += delegate { showLimit(); };
             limitBlock.Add(sLimit);
 
-            Label limHint = new Label();
-            limHint.Text = "Keeps the PC usable while it encodes. A lower limit makes encodes slower: at 50% they take about twice as long. Applies right away, also to an encode that is running.";
-            limHint.Tag = "faint";
-            limHint.AutoSize = true;
-            limHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            limHint.Margin = new Padding(0, S(2), 0, 0);
-            limitBlock.Add(limHint);
 
             c2.Controls.Add(SectionLabel("Picture"));
             ToggleSwitch tCrop = Toggle("Remove black bars");
             tCrop.Checked = defCrop;
+            tCrop.Help = "Bars above and below (or beside) the picture are found before each movie and cut away, so they don't use bitrate. A film whose picture changes shape (IMAX scenes) is never cut into.";
             c2.Controls.Add(tCrop);
-            Label cropHint = new Label();
-            cropHint.Text = "Bars above and below (or beside) the picture are found before each movie and cut away, so they don't use bitrate. A film whose picture changes shape (IMAX scenes) is never cut into.";
-            cropHint.Tag = "faint";
-            cropHint.AutoSize = true;
-            cropHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            cropHint.Margin = new Padding(0, 0, 0, S(4));
-            c2.Controls.Add(cropHint);
 
-            c2.Controls.Add(SectionLabel("Keep from the original"));
+            c2.Controls.Add(HelpHead("Keep from the original", "Removed from the result by default. Track names are the names of the video, audio and subtitle tracks.", false));
             ToggleSwitch kTags = Toggle("Tags");
             ToggleSwitch kChapters = Toggle("Chapters");
             ToggleSwitch kCover = Toggle("Cover art and attachments");
@@ -4913,7 +4903,7 @@ namespace EncodeMediaGui
             c2.Controls.Add(kCover);
             c2.Controls.Add(kNames);
 
-            c3.Controls.Add(SectionLabel("Save to", true));
+            c3.Controls.Add(HelpHead("Save to", "Where the encoded movies go when the app starts. Leave empty to start with the folder you used last.", true));
             FieldBox of = new FieldBox();
             of.Dock = DockStyle.Fill;
             of.Height = S(38);
@@ -4929,6 +4919,7 @@ namespace EncodeMediaGui
             tOut.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             tOut.Margin = new Padding(0, 0, S(4), 0);
             tOut.Text = defOutput;
+            Placeholder(tOut, "The folder you used last");
             FlatBtn bOut = Btn("Change", null, BtnKind.Ghost);
             bOut.Height = S(28);
             bOut.Margin = new Padding(0);
@@ -4947,52 +4938,27 @@ namespace EncodeMediaGui
             ofg.Controls.Add(bOut, 1, 0);
             of.Controls.Add(ofg);
             c3.Controls.Add(of);
-            Label outHint = new Label();
-            outHint.Text = "Leave empty to start with the folder you used last.";
-            outHint.Tag = "faint";
-            outHint.AutoSize = true;
-            outHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            outHint.Margin = new Padding(0, S(4), 0, 0);
-            c3.Controls.Add(outHint);
 
             c3.Controls.Add(SectionLabel("Original files"));
             ToggleSwitch tReplace = Toggle("Replace the original files");
             tReplace.Danger = true;
             tReplace.Checked = defReplace;
+            tReplace.Help = "After each encode is verified (same video length), the result is saved where the original is and the original is removed (see the Recycle Bin choice below). This also turns on Delete the source files. Blu-ray / DVD folders are never replaced.";
             c3.Controls.Add(tReplace);
-            Label repHint = new Label();
-            repHint.Text = "After each encode is verified (same video length), the result is saved where the original is and the original is removed (see the Recycle Bin choice below). This also turns on Delete the source files. Blu-ray / DVD folders are never replaced.";
-            repHint.Tag = "faint";
-            repHint.AutoSize = true;
-            repHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            repHint.Margin = new Padding(0, 0, 0, S(4));
-            c3.Controls.Add(repHint);
             ToggleSwitch tRecycle = Toggle("Send removed originals to the Recycle Bin");
             tRecycle.Checked = defRecycle;
+            tRecycle.Help = "For Delete and Replace. Where the Recycle Bin can't take a file (network or USB drives, Recycle Bin switched off or too small), the original is kept instead. Off = deleted permanently.";
             c3.Controls.Add(tRecycle);
-            Label recHint = new Label();
-            recHint.Text = "For Delete and Replace. Where the Recycle Bin can't take a file (network or USB drives, Recycle Bin switched off or too small), the original is kept instead. Off = deleted permanently.";
-            recHint.Tag = "faint";
-            recHint.AutoSize = true;
-            recHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            recHint.Margin = new Padding(0, 0, 0, S(4));
-            c3.Controls.Add(recHint);
 
             c1.Controls.Add(SectionLabel("Updates"));
             ToggleSwitch tUpd = Toggle("Check for updates when the app starts");
             tUpd.Checked = defUpdateCheck;
+            tUpd.Help = "Asks github.com for the number of the latest version. Nothing else is sent, and nothing is downloaded or installed by itself.";
             c1.Controls.Add(tUpd);
             FlatBtn bCheck = SmallBtn("Check now");
-            bCheck.Margin = new Padding(0, S(2), 0, 0);
+            bCheck.Margin = new Padding(0, S(2), 0, S(4));
             bCheck.Click += delegate { CheckForUpdates(true); };
             c1.Controls.Add(bCheck);
-            Label updHint = new Label();
-            updHint.Text = "Asks github.com for the number of the latest version. Nothing else is sent, and nothing is downloaded or installed by itself.";
-            updHint.Tag = "faint";
-            updHint.AutoSize = true;
-            updHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            updHint.Margin = new Padding(0, S(4), 0, S(4));
-            c1.Controls.Add(updHint);
 
             c3.Controls.Add(SectionLabel("Log"));
             ToggleSwitch tLog = Toggle("Always show the log");
@@ -5000,14 +4966,8 @@ namespace EncodeMediaGui
             c3.Controls.Add(tLog);
             ToggleSwitch tOldLogs = Toggle("Delete logs older than " + LogKeepDays + " days");
             tOldLogs.Checked = defDeleteOldLogs;
+            tOldLogs.Help = "Checked when the app starts. Only the logs of single movies are deleted; the summary (encode_summary.csv) is kept.";
             c3.Controls.Add(tOldLogs);
-            Label logHint = new Label();
-            logHint.Text = "Checked when the app starts. Only the logs of single movies are deleted; the summary (encode_summary.csv) is kept.";
-            logHint.Tag = "faint";
-            logHint.AutoSize = true;
-            logHint.MaximumSize = new Size(S(SettingsColW - 24), 0);
-            logHint.Margin = new Padding(0, 0, 0, S(4));
-            c3.Controls.Add(logHint);
             foreach (Control lc in limitBlock) c3.Controls.Add(lc);
 
             FlowLayoutPanel buttons = new FlowLayoutPanel();
@@ -5078,6 +5038,8 @@ namespace EncodeMediaGui
             outer.Controls.Add(buttons, 0, 1);
             dlg.AcceptButton = null;
             dlg.CancelButton = bCancel;
+            dlg.FormClosed += delegate { HelpCard.HideNow(); };
+            dlg.Shown += delegate { dlg.ActiveControl = tAudio; };
 
             // wide enough for the three columns and tall enough for everything (no scrolling) unless the screen is smaller
             int wantW = S(SettingsColW) * 3 + card.Padding.Horizontal + dlg.Padding.Horizontal + S(4);
@@ -5658,6 +5620,8 @@ namespace EncodeMediaGui
     internal sealed class ToggleSwitch : CheckBox
     {
         public bool Danger;
+        public string Help;      // when set, an info dot after the text shows it on hover
+        private bool helpHot;
 
         public ToggleSwitch()
         {
@@ -5686,8 +5650,161 @@ namespace EncodeMediaGui
             if (Focused && ShowFocusCues) Ui.Stroke(g, Rectangle.Inflate(track, Ui.S(2), Ui.S(2)), sh / 2 + Ui.S(2), p.Accent, 1.5f);
 
             Color fg = !Enabled ? p.Faint : (Danger && Checked ? p.Bad : p.Text);
-            Rectangle tr = new Rectangle(0, 0, track.X - Ui.S(8), Height);
+            Rectangle dot = DotRect();
+            Rectangle tr = new Rectangle(0, 0, (dot.IsEmpty ? track.X : dot.X) - Ui.S(dot.IsEmpty ? 8 : 4), Height);
             TextRenderer.DrawText(g, Text, Font, tr, fg, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            if (!dot.IsEmpty) InfoDot.DrawDot(g, dot, helpHot);
+        }
+
+        // right after the text, or as far right as the switch allows
+        private Rectangle DotRect()
+        {
+            if (string.IsNullOrEmpty(Help)) return Rectangle.Empty;
+            int d = Ui.S(18);
+            int tw = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, Height), TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+            int maxX = Width - Ui.S(36) - Ui.S(2) - Ui.S(8) - d;
+            return new Rectangle(Math.Min(tw + Ui.S(4), maxX), (Height - d) / 2, d, d);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            Rectangle dot = DotRect();
+            bool hot = !dot.IsEmpty && Rectangle.Inflate(dot, Ui.S(2), Ui.S(2)).Contains(e.Location);
+            if (hot == helpHot) return;
+            helpHot = hot;
+            Cursor = hot ? Cursors.Help : Cursors.Hand;
+            Invalidate();
+            if (hot) HelpCard.ShowFor(this, dot, Help); else HelpCard.HideFor(this);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (!helpHot) return;
+            helpHot = false;
+            Cursor = Cursors.Hand;
+            Invalidate();
+            HelpCard.HideFor(this);
+        }
+
+        // a click on the info dot doesn't flip the switch
+        protected override void OnClick(EventArgs e)
+        {
+            if (helpHot) return;
+            base.OnClick(e);
+        }
+    }
+
+    // A small circled "i": hovering it (or tabbing to it) shows its Help text in a card.
+    internal sealed class InfoDot : Control
+    {
+        public string Help;
+        private bool hot;
+
+        public InfoDot()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
+            TabStop = true;
+            Cursor = Cursors.Help;
+            Size = new Size(Ui.S(18), Ui.S(18));
+        }
+
+        internal static void DrawDot(Graphics g, Rectangle r, bool hot)
+        {
+            Palette p = Ui.P;
+            TextRenderer.DrawText(g, "\uE946", Ui.IconFont(9.5f), r, hot ? p.AccentText : p.Faint,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+        }
+
+        private Rectangle Dot() { int d = Ui.S(18); return new Rectangle((Width - d) / 2, (Height - d) / 2, d, d); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Parent != null ? Parent.BackColor : Ui.P.Card);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            bool lit = hot || (Focused && ShowFocusCues);
+            if (Focused && ShowFocusCues) Ui.Stroke(e.Graphics, Rectangle.Inflate(Dot(), -Ui.S(1), -Ui.S(1)), Ui.S(8), Ui.P.Accent, 1.2f);
+            DrawDot(e.Graphics, Dot(), lit);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hot = true; Invalidate(); HelpCard.ShowFor(this, Dot(), Help); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hot = false; Invalidate(); if (!Focused) HelpCard.HideFor(this); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); if (ShowFocusCues) HelpCard.ShowFor(this, Dot(), Help); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); if (!hot) HelpCard.HideFor(this); }
+    }
+
+    // The card an info dot shows: placed under the dot (above it near the bottom of the screen), never takes the focus.
+    internal sealed class HelpCard : Form
+    {
+        private static HelpCard card;
+        private Control owner;
+        private string text = "";
+
+        private HelpCard()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x08000000 | 0x00000080;   // WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW
+                return cp;
+            }
+        }
+
+        private static TextFormatFlags Flags { get { return TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding; } }
+
+        internal static void ShowFor(Control c, Rectangle spot, string help)
+        {
+            if (c == null || string.IsNullOrEmpty(help) || !c.IsHandleCreated) return;
+            Form top = c.FindForm();
+            if (top == null) return;
+            if (card == null || card.IsDisposed) card = new HelpCard();
+            if (card.Owner != top) { card.Hide(); card.Owner = top; }
+            card.owner = c;
+            card.text = help;
+            card.Font = top.Font;
+            int pad = Ui.S(10), maxW = Ui.S(280);
+            Size ts = TextRenderer.MeasureText(help, card.Font, new Size(maxW, int.MaxValue), Flags);
+            Size size = new Size(Math.Min(maxW, ts.Width) + pad * 2, ts.Height + Ui.S(8) * 2);
+            Rectangle s = c.RectangleToScreen(spot);
+            Rectangle wa = Screen.FromControl(c).WorkingArea;
+            int x = Math.Max(wa.Left + Ui.S(4), Math.Min(s.Left - Ui.S(6), wa.Right - size.Width - Ui.S(4)));
+            int y = s.Bottom + Ui.S(6);
+            if (y + size.Height > wa.Bottom - Ui.S(4)) y = s.Top - Ui.S(6) - size.Height;
+            card.Bounds = new Rectangle(x, y, size.Width, size.Height);
+            card.Invalidate();
+            if (!card.Visible) card.Show(top);
+        }
+
+        internal static void HideFor(Control c)
+        {
+            if (card != null && !card.IsDisposed && card.owner == c) card.Hide();
+        }
+
+        internal static void HideNow()
+        {
+            if (card != null && !card.IsDisposed) card.Hide();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Palette p = Ui.P;
+            Graphics g = e.Graphics;
+            g.Clear(p.Hover);
+            using (Pen pen = new Pen(p.Border)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            Rectangle r = new Rectangle(Ui.S(10), Ui.S(8), Width - Ui.S(20), Height - Ui.S(16));
+            TextRenderer.DrawText(g, text, Font, r, p.Text, Flags);
         }
     }
 
