@@ -587,6 +587,7 @@ $script:FileConv  = @{}        # full path (lower case) -> audio track numbers t
 $script:FileExtSubs = @{}      # full path (lower case) -> subtitle files to add ("path*lang*forced|...")
 $script:FileSubs  = @{}        # full path (lower case) -> subtitle track choice from the file list
 $script:SubPlan   = $null
+$script:SubLater  = @()    # kept subtitle tracks ffmpeg can't read: copied from the source with mkvmerge after the encode
 $script:AudioPlan = $null
 $script:AudioNote = ''
 
@@ -655,6 +656,8 @@ function Get-SubStreams {
             Track   = $ord + 1
             Index   = [int](Get-Prop $st 'index')
             Codec   = [string](Get-Prop $st 'codec_name')
+            # ffmpeg can't copy a format it doesn't know (codec "unknown" or missing, such as USF or HDMV TextST)
+            Readable = ([string](Get-Prop $st 'codec_name')) -notin @('', 'unknown', 'none')
             Lang    = [string](Get-Prop $tags 'language')
             Title   = [string](Get-Prop $tags 'title')
             Default = [int](Get-Prop $disp 'default')
@@ -784,6 +787,24 @@ function Add-ExternalSubs {
     }
     $rc = Invoke-Native $Mkvmerge $mk
     Write-Log "mkvmerge (subtitle files) exit code: $rc"
+    if ($rc -ge 2 -or -not (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; return $false }
+    Move-Item -LiteralPath $tmp -Destination $PartFile -Force
+    return $true
+}
+
+# Copies subtitle tracks that ffmpeg can't read from the source into the finished file (mkvmerge knows more formats).
+# They are added after the other subtitle tracks, with their language, flags and names.
+function Add-SourceSubs {
+    param([string]$PartFile, [string]$Source, $Items)
+    if (-not (Test-Path -LiteralPath $Mkvmerge)) { return $false }
+    $tmp = "$PartFile.srcsubs"
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    $mk = @('-q', '-o', $tmp)
+    if ($script:StripTags) { $mk += '--disable-track-statistics-tags' }
+    $mk += $PartFile
+    $mk += @('-D', '-A', '-B', '-M', '--no-chapters', '--no-global-tags', '--no-track-tags', '-s', ((@($Items | ForEach-Object { $_.Index })) -join ','), $Source)
+    $rc = Invoke-Native $Mkvmerge $mk
+    Write-Log "mkvmerge (subtitle tracks from the source) exit code: $rc"
     if ($rc -ge 2 -or -not (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; return $false }
     Move-Item -LiteralPath $tmp -Destination $PartFile -Force
     return $true
@@ -1472,7 +1493,9 @@ function Invoke-PlainEncode {
     $subMap  = @('-map', '0:s?')
     if ($script:SubPlan -and $script:SubPlan.All.Count -gt 0) {
         $subMap = @()
-        foreach ($sb in $script:SubPlan.Items) { $subMap += @('-map', "0:s:$($sb.Ord)") }
+        foreach ($sb in $script:SubPlan.Items) {
+            if ($sb.Readable) { $subMap += @('-map', "0:s:$($sb.Ord)") } else { $script:SubLater += $sb }
+        }
     }
     $chapMap = @('-map_chapters', '-1')
     if (-not $script:RemoveChapters) { $chapMap = @('-map_chapters', '0') }
@@ -2033,10 +2056,11 @@ function Invoke-EncodeFile {
     $subSpec = ''
     if ($script:FileSubs.ContainsKey($key) -and $script:FileSubs[$key]) { $subSpec = $script:FileSubs[$key] }
     $script:SubPlan = Get-SubPlan $inFile $subSpec
+    $script:SubLater = @()
     if ($script:SubPlan.Note) { Write-Info $script:SubPlan.Note.Trim(); $Ctx.Notes += $script:SubPlan.Note }
     $Ctx.Subtitles = $script:SubPlan.Summary
     foreach ($sb in $script:SubPlan.Items) {
-        Write-Info ("Subtitle track {0}: {1}, {2}{3}{4}" -f $sb.Track, $sb.Codec, $(if ($sb.Lang) { $sb.Lang } else { 'und' }), $(if ($sb.Forced) { ', forced' } else { '' }), $(if ($sb.Title) { ", $($sb.Title)" } else { '' }))
+        Write-Info ("Subtitle track {0}: {1}, {2}{3}{4}" -f $sb.Track, $(if ($sb.Readable) { $sb.Codec } else { 'a format ffmpeg can''t read (copied with mkvmerge)' }), $(if ($sb.Lang) { $sb.Lang } else { 'und' }), $(if ($sb.Forced) { ', forced' } else { '' }), $(if ($sb.Title) { ", $($sb.Title)" } else { '' }))
     }
     if ($script:SubPlan.All.Count -gt 0) { Write-Info "Subtitles: $($script:SubPlan.Summary)" }
     $extSubs = @()
@@ -2102,6 +2126,19 @@ function Invoke-EncodeFile {
     }
     $ok = (@($ok) | Select-Object -Last 1) -eq $true
     if (-not $ok) { return $false }
+
+    # ----- finish: subtitle tracks of the source that ffmpeg couldn't copy -----
+    if ($script:SubLater.Count -gt 0) {
+        Set-Step 'Copying subtitle tracks'
+        $later = ($script:SubLater | ForEach-Object { $_.Track }) -join ', '
+        if (Add-SourceSubs -PartFile $partFile -Source $inFile -Items $script:SubLater) {
+            Write-Info "Subtitle track(s) $later copied with mkvmerge (after the other subtitle tracks)."
+        }
+        else {
+            Write-Info "Subtitle track(s) $later couldn't be copied$(if (-not (Test-Path -LiteralPath $Mkvmerge)) { ' (MKVToolNix is not installed)' }), so they are left out. The rest of the movie is fine."
+            $Ctx.Notes += "Subtitle track(s) $later left out (format not readable); "
+        }
+    }
 
     # ----- finish: add the chosen subtitle files (.srt and others) as extra subtitle tracks -----
     if ($extSubs.Count -gt 0) {
